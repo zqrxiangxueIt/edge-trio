@@ -1,0 +1,9 @@
+# PC 端（Windows 11 / Python 3.12 / AMD GPU）
+# 安装顺序有讲究：onnxruntime-directml 必须最后装（见文末）。
+opencv-python>=4.10
+numpy>=1.26,<3
+pyzmq>=26.0
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pytest>=8.0
+onnxruntime-directml>=1.20

@@ -1,0 +1,7 @@
+# 端侧 A（树莓派 Pi 5 · Ubuntu 24.04 · Python 3.12）
+# ai-edge-litert 只在 cascade / privacy 模式需要；树莓派直连 PyPI 很慢，
+# aarch64 wheel 在 PC 上通过代理下载后 scp 过去再装。
+opencv-python-headless>=4.10
+pyzmq>=26.0
+numpy>=1.26
+ai-edge-litert>=1.0

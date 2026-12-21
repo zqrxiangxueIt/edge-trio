@@ -1,0 +1,4 @@
+# 边缘侧 B：RDK X3（Ubuntu 22.04 用户态 / Python 3.10 / aarch64）
+# 系统里已带 numpy 1.26 与 opencv-python 4.11，这里只列需要补装的。
+# BPU 推理走系统自带的 hobot_dnn（/usr/local/lib/python3.10/dist-packages），不在 pip 里。
+pyzmq>=26.0

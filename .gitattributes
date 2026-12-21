@@ -1,0 +1,4 @@
+# Shell scripts run on the Pi: always LF, whatever the Windows checkout does.
+# Batch files: always CRLF.
+*.sh text eol=lf
+*.bat text eol=crlf

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Models & heavy assets (commit small ONNX later via git add -f if desired)
+models/*.pt
+runs/
+
+# Local artifacts
+*.log
+dist/
+build/
+# Runtime state (the training-history DB is created on first run)
+data/
+
+# Machine-specific settings (Pi address, SSH user/key, ...): copy config.example.json
+config.local.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+/*.pt
+
+# Generated at runtime: room background photos, captures, BPU self-test renders
+data/
+b_edge/selftest_out/
