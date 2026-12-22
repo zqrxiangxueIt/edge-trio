@@ -7,6 +7,10 @@ The subscriber is device B (the RDK X3, see b_edge/), never the PC.
 
     # on the Pi (deployed by scripts/deploy_pi.sh): B connects to tcp://<pi>:5555
     .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera --mode cascade
+
+    # zone detection in cascade mode: the detector looks at each --zone on its own
+    .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera \
+        --mode cascade --zone 480,220,800,640 --zone 0,0,320,720
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import zmq
 
 from common.protocol import VALID_MODES, FrameHeader, encode_frame
+from a_edge.cascade import parse_zone
 from a_edge.preprocess import (CascadePreprocessor, EventPreprocessor,
                              PrivacyPreprocessor, RawPreprocessor)
 from a_edge.sources import CameraSource, VideoFileSource
@@ -99,7 +104,8 @@ def build_preprocessor(args):
     if args.mode == "cascade":
         return CascadePreprocessor(get_detector(args.det_model),
                                    args.max_width, args.jpeg_quality,
-                                   keepalive_every=args.keepalive)
+                                   keepalive_every=args.keepalive,
+                                   zones=getattr(args, "zones", None))
     if args.mode == "privacy":
         return PrivacyPreprocessor(get_detector(args.det_model),
                                    args.max_width, keepalive_every=args.keepalive)
@@ -112,7 +118,16 @@ def build_source(args):
     return CameraSource(args.camera, args.width, args.height, args.fps)
 
 
-def main() -> None:
+def zone_argument(text: str) -> list[int]:
+    """argparse type for --zone: parse_zone, with its ValueError shown as a
+    usage error (exit status 2) instead of a traceback."""
+    try:
+        return parse_zone(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def build_arg_parser():
     ap = argparse.ArgumentParser(description="edge device A streamer")
     ap.add_argument("--mode", default="cascade", choices=["raw", "event", "cascade", "privacy"])
     ap.add_argument("--source", default="file", choices=["file", "camera"])
@@ -133,9 +148,28 @@ def main() -> None:
                     help="event/cascade/privacy: resend every N idle frames (0=never)")
     ap.add_argument("--det-model", default="models/detect.tflite",
                     help="cascade/privacy: LiteRT person detector model")
+    ap.add_argument("--zone", action="append", type=zone_argument, metavar="X1,Y1,X2,Y2", default=None,
+                    help="cascade mode: a region of the source frame (pixels, e.g. "
+                         "480,220,800,640) the detector looks at on its own; repeat "
+                         "for several regions. Without --zone the whole frame is one look")
     ap.add_argument("--loop", action="store_true", help="loop file source forever")
     ap.add_argument("--duration", type=float, default=0.0, help="stop after N seconds (0=never)")
-    args = ap.parse_args()
+    return ap
+
+
+def parse_args(argv=None):
+    """The parsed command line; ``args.zones`` is the list of ``--zone``
+    rectangles (None without --zone)."""
+    args = build_arg_parser().parse_args(argv)
+    args.zones = args.zone
+    return args
+
+
+def main() -> None:
+    args = parse_args()
+    if args.zones and args.mode != "cascade":
+        # kept: a later set_mode to cascade (control channel) picks them up
+        print(f"[edge] note: --zone only applies to cascade mode, ignored in {args.mode}", flush=True)
 
     pre = build_preprocessor(args)
     grabber = FrameGrabber(lambda: build_source(args), args.loop)
@@ -150,8 +184,9 @@ def main() -> None:
     # offset estimation; mode-switch commands ride the same socket from M3 on.
     ctrl = ctx.socket(zmq.REP)
     ctrl.bind(f"tcp://*:{int(args.bind.split(':')[-1]) + 1}")
+    zone_txt = f" zones={args.zones}" if args.zones and args.mode == "cascade" else ""
     print(f"[edge] mode={args.mode} source={args.source} bind={args.bind} "
-          f"({args.max_width}px, q{args.jpeg_quality}, sample_every={args.sample_every})",
+          f"({args.max_width}px, q{args.jpeg_quality}, sample_every={args.sample_every}){zone_txt}",
           flush=True)
 
     seq = 0

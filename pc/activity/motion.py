@@ -172,6 +172,12 @@ class MotionClassifier:
         self.label, self.confidence, self.raw = UNKNOWN, 0.0, UNKNOWN
         self.hip_speed = self.limb_speed = None
 
+    def reconfigure(self, cfg: MotionConfig) -> None:
+        """New thresholds for a person already tracked: ``cfg`` from now on, and the
+        hysteresis takes ``cfg.hold_s`` at once (the confirmed label stays)."""
+        self.cfg = cfg
+        self._hy.hold_s = float(cfg.hold_s)
+
     def _forget(self) -> None:
         self._hip.clear()
         self._limbs = [None] * len(LIMBS)       # None = limb not visible: its window restarts on return

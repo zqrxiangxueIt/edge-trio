@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from a_edge.cascade import merge_persons
+
 
 @dataclass
 class ProcessedFrame:
@@ -164,15 +166,24 @@ class CascadePreprocessor:
     `grace_s` keeps the stream alive briefly after the person leaves
     (hysteresis, avoids flapping on detector dropouts). SECONDS, not frames:
     delivered fps varies with mode and throttling.
+
+    `zones` (design.md section 0, ``[[x1, y1, x2, y2], ...]`` in source
+    pixels, or None): the detector looks at each region on its own instead of
+    the whole frame (``PersonDetector.detect_zones``).  The same person seen by
+    two overlapping zones is one entry in ``extra.persons``: the detections are
+    merged by IoU (``cascade.merge_persons``).  Without zones everything is as
+    it was -- one look at the whole frame, no merging.
     """
 
     def __init__(self, detector, max_width: int = 960, jpeg_q: int = 75,
-                 grace_s: float = 0.8, keepalive_every: int = 0) -> None:
+                 grace_s: float = 0.8, keepalive_every: int = 0,
+                 zones: list | None = None) -> None:
         self.det = detector
         self.max_width = max_width
         self.jpeg_q = jpeg_q
         self.grace_s = grace_s
         self.keepalive_every = keepalive_every
+        self.zones = [list(z) for z in zones] if zones else None
         self._t_person_last: float | None = None
         self._i = 0
 
@@ -180,7 +191,10 @@ class CascadePreprocessor:
         t = time.time() if t is None else t
         self._i += 1
         t0 = time.perf_counter()
-        persons = self.det.detect(frame)
+        if self.zones:
+            persons = merge_persons(self.det.detect_zones(frame, self.zones))
+        else:
+            persons = self.det.detect(frame)
         det_ms = getattr(self.det, "last_ms", 0.0)
 
         keepalive = (self.keepalive_every > 0

@@ -432,6 +432,15 @@ class PostureClassifier:
         self._t_prev = None
         self.label, self.confidence, self.raw, self.features = UNKNOWN, 0.0, UNKNOWN, None
 
+    def reconfigure(self, cfg: PostureConfig) -> None:
+        """New thresholds for a person already tracked (a config key changed while
+        running): the frame rule reads ``cfg`` from now on, and the hysteresis takes
+        ``cfg.hold_s`` at once -- the confirmed label stays, the next observations are
+        judged with the new hold (review 2026-12-23: the hold used to be read only
+        when the person first appeared)."""
+        self.cfg = cfg
+        self._hy.hold_s = float(cfg.hold_s)
+
     def update(self, kps, box, t: float, dt: float | None = None) -> PostureResult:
         """Feed the frame observed at time `t`; returns the confirmed label."""
         t = float(t)

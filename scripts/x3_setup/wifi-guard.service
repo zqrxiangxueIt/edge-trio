@@ -1,0 +1,7 @@
+[Unit]
+Description=Keep wlan0 on the access point's clean 2.4 GHz cell (see /usr/local/sbin/wifi-guard.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/sbin/wifi-guard.sh
+TimeoutStartSec=150

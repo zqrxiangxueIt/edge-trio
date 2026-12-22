@@ -11,8 +11,9 @@
 | 系统 | Ubuntu 22.04.5 用户态，内核 4.14.87，aarch64，glibc 2.35，Python 3.10.12，pip 22（已配清华镜像） | 实测 |
 | CPU / 内存 / 存储 | 4×Cortex-A53 @1.5 GHz，4 GB，无 swap，根分区剩约 21 GB | 实测 |
 | BPU | 双核：`/dev/bpu_core0`、`/dev/bpu_core1`；利用率在 `/sys/devices/system/bpu/bpu{0,1}/`（`ratio`、`users`） | 实测 |
-| 摄像头 | 通用 USB UVC 相机（`10bb:2b08`），节点 `/dev/video8`，MJPG 最高 1920×1080@60，960×540@60/30、1280×720@60/30；720p MJPG@30 实测 30.5 fps，帧间隔标准差 2.1 ms。`/dev/video0-7` 是 SoC 的 ISP 节点，没有接 MIPI 传感器 | 实测 |
-| 网络 | 只有 Wi-Fi（wlan0，802.11ac）；`eth0` 未接 | 实测 |
+| 摄像头 | 通用 USB UVC 相机（`10bb:2b08`），节点 `/dev/video8`，MJPG 最高 1920×1080@60，960×540@60/30、1280×720@60/30；720p MJPG@30 实测 30.5 fps，帧间隔标准差 2.1 ms。`/dev/video0-7` 是 SoC 的 ISP 节点，没有接 MIPI 传感器。**`CAP_PROP_BUFFERSIZE` 不能设 1**：只给驱动一个缓冲时相机在取走一帧到还回缓冲之间没有地方放下一帧，960×540 MJPG 实测只有 18.3 帧/秒（原始）/15.1（转换后），驱动默认（4 个）或 2 个时两种模式都是 30.1（2026-12-22，`scripts/x3_probe/camera_bufsize.py`）。树莓派上的相机同样：设 1 时 15.0 帧/秒，设 2 或不设时 30.0（同一天另测）。用 `CAP_PROP_CONVERT_RGB=0` 可以直接读出 MJPEG 字节（`(1, N)` uint8，FFD8 开头 FFD9 结尾，960×540 平均 24.3 KB/帧），`scripts/x3_probe/camera_raw.py`。桥接程序的 room2 读原始字节、在线程里连续取帧 | 实测 |
+| 网络 | 只有 Wi-Fi（wlan0，802.11ac）；`eth0` 未接。信号随位置变化很大：−42 dBm 的位置收发 390–433 Mbit/s；−81 dBm 的位置只有 6–58 Mbit/s，ping 丢包 25% | 实测 |
+| 时钟 | 没有断电续航的时钟芯片，每次上电系统时间都回到镜像日期（2025-06），Tailscale 会因为“证书尚未生效”连不上；`boot-time-sync.service` 负责开机对时（见第 4 节） | 实测 |
 | 温度 | 空闲 39–40 °C，连续跑 BPU 基准后 40 °C | 实测 |
 | 工具链 | gcc 11.2、cmake 3.22、gdb、v4l2-ctl；没有 docker、没有 `python3-venv`/`ensurepip` | 实测 |
 | ROS | TROS humble 2.3.1 在 `/opt/tros/humble`，ROS 2 humble 在 `/opt/ros/humble`；`rclpy` 要先 `source /opt/tros/humble/setup.bash` 才能导入 | 实测 |
@@ -146,6 +147,75 @@ BPU 通路每帧各段的耗时（2026-12-22，`b_edge/selftest_bpu.py`，p50，
   - 它要用 `ros2 launch hobot_image_publisher hobot_image_publisher.launch.py` 起（会连带起 `hobot_shm` 的零拷贝环境节点）；用 `ros2 run` 裸起，报完参数就以 “the given context is not valid” 退出。不要走 `is_compressed_img_pub:=False` 加 `pub_encoding:=bgr` 的裸图模式：960×540 的图段错误（exit −11）。
   - 走厂商自己的链路：发布 JPEG（`CompressedImage`，`/image`）→ `ros2 launch hobot_codec hobot_codec_decode.launch.py codec_in_mode:=ros codec_out_mode:=shared_mem codec_sub_topic:=/image codec_pub_topic:=/hbmem_img` → `mono2d_body_detection`（默认 `is_shared_mem_sub`）。这个节点的模型和 tracker 配置是相对路径 `config/…`，必须在 `/opt/tros/humble/lib/mono2d_body_detection/` 下启动，否则 `Load model … fail, ret: -6000006`。它的参数 `is_shared_mem_sub` 是整型，传 `False` 会报 “Wrong parameter type”。
   - 编解码节点会把 `frame_id` 改成流水号，`pub_name_mode:=1` 的文件名传不过去，所以一次只发一帧、等 4 条应答取最后一条、再换下一帧；发布节点要先等 codec 和检测节点起来约 10 秒（DDS 发现慢），一次性发完的发布节点对方根本没看到。结果在 `ai_msgs/msg/PerceptionTargets` 里：每个 `type: person` 的 target 带 `rois[0].type: body` 和 `points[0].type: body_kps`（19 个点），头、脸、手各是 `type: person` 的 target，靠 `rois[0].type` 区分；坐标是源图像素，框的 confidence 字段是 0，分数要看点。竖屏 960×1706 的帧它也能出结果。
+- 从 PC 的 Python 里经 ssh 执行脚本（`pc/power.py`，2026-12-22 实测）：`ssh <选项> -i <key> user@host "bash -s"`，脚本放在 ssh 的标准输入上，本地和远端都不经过引号处理。在 Python 里按名字启动 `bash` 会先命中 `C:\Windows\System32\bash.exe`（WSL 的，5.2.21，看不到 `/c/...`），要用 `shutil.which` 给全路径；`ssh` 按名字启动在这台机器上拿到的是 Git 的那份（`ssh -V`：OpenSSH_9.9p1 / OpenSSL 3.2.3），`pc/power.py` 仍用 `shutil.which` 把它钉死在 PATH 顺序上。
+- 板上后台进程的启动写法（两块板子上用 `sleep 31` 替身验证过：pid 文件就是替身的 pid，ppid 1、独立会话）：`setsid nohup sh -c 'd=$1; shift; cd "$d" || exit 1; echo $$ > "$d/<pidfile>"; exec "$@"' sh <目录> <程序> <参数…> > <日志> 2>&1 < /dev/null &`。pid 由即将被 exec 的那个 sh 写，不依赖 setsid 有没有 fork；目录和参数都是内层 sh 的位置参数，带空格也不会散。停：先按模式 `pkill -f '…[.]…'` 发 SIGTERM，等最多 5 秒，再 SIGKILL，最后按名字 `pkill -x bpu_server`。
+- ssh 建连失败（`ssh: connect to host <x3_host> port 22: Connection timed out`，`ConnectTimeout=8`）2026-12-22 23:2x–23:4x 之间隔几秒就遇到一次，隔 1–2 秒重试一般就通。`pc/power.py` 对这种没建立会话的失败最多试 3 次；已经执行过的脚本（有任何输出）不重跑。
+- `scripts/deploy_x3.sh` 的一次运行（2026-12-22 23:40）在打印 `built b_edge/bpu_server/bpu_server` 之后 ssh 会话没有结束，15 秒后报 `Timeout, server <x3_host> not responding.`、退出码 255；同步和编译其实都完成了（三个文件的 md5 和可执行文件的时间核对过）。
+- **X3 的 Wi-Fi 在 5 GHz 小区上会坏**（2026-12-22 23:11–00:07，实测）：当时关联在 bssid `…:ec`（信道 44 / 80 MHz），signal −49 dBm、Link Quality 72/100，扫描 5 GHz 上没有别的 AP；PC→X3 的 ping 丢 25–66%，TCP 连 22 端口 p50 0.1–1.3 秒、p90 0.3–2.1 秒（SYN 重传），同一时刻 PC→树莓派、PC→网关都是 0% 丢包。板上的 wpa_supplicant 日志里，这 56 分钟里被路由器断开 8 次（`CTRL-EVENT-DISCONNECTED … reason=2`），其中一次去关联 2.4 GHz 小区被拒（`CTRL-EVENT-ASSOC-REJECT status_code=17`）。关掉省电（`iw dev wlan0 set power_save off`，量完恢复）没有变化。00:07:03 起路由器把它放到了 2.4 GHz 小区（bssid `…:ea`，信道 11，−41 dBm、Link Quality 97/100），之后 PC→X3 的 20 次 ping 丢 0–10%、p50 5.5–27.5 毫秒，但最大 280–483 毫秒。链路坏的时候 B 对 A 的 ping（超时 0.15 秒）全失败，`pc/power.py` 的开机等不到“A 可达”。
+
+### 1.7 桥接链路（2026-12-22 实测，`b_edge/bridge_main.py`：树莓派 raw 推流 → X3 → PC 上的 `scripts/record_obs.py`）
+
+- 启动：`BpuSupervisor` 两个核各 121–127 ms 加载完，桥接 1 秒内订阅、开相机、测到 `off_ab`。查过 `status` 的三次运行里 `dropped` 和 `bpu.restarts` 都是 0；按 pid 发 SIGTERM（两次）和 `--duration` 到时（一次）都干净退出，板上不留 `bpu_server`。
+- room2 的相机：回读 960×540 MJPG 30 fps，原始 MJPG 字节，`rx_kb_per_s` 401–405 KB/s。
+- A → B 码率（`status` 的 `rooms.room1.rx_kb_per_s`，10 秒窗口）：树莓派 30 帧/秒 raw 时 1341–1358 KB/s（A 自己的统计是 1337 KB/s）；去掉 `BUFFERSIZE=1` 之前 A 只有 15 帧/秒，609–669 KB/s。帧在 X3 上的到达间隔 p50 67.1 ms（61.8–72.3），15.00 帧/秒、`a_seq` 无缺口。X3 的 Wi-Fi 省电是开着的，关掉再量没有变化（已恢复成开）。
+- A 帧头 `ts_capture` 的间隔：30 帧/秒时不是均匀的 33.3 ms，而是 32 / 32 / 36 ms 的三相节拍（最低 31.0，最高 36.9，均值 33.33）；15 帧/秒时 67.1–68.9 ms。
+- **节流抽稀。** design.md 4.1 的节流规则（采集时刻比上一帧处理过的晚不到 `1/target_fps − 2 ms` 就跳过）在 30 帧/秒的源、15 帧/秒的目标下，第二帧落在 +64 ms，比门限 64.7 ms 少，被跳过，第三帧才处理：两个房间都稳定每三帧取一帧，`status` 里 10.0–11.9 帧/秒。拿真实时间戳离线重放同一条规则得 10.24 帧/秒。容差做成了 `--throttle-tol`：0.007 秒时两个房间都是 15.00 帧/秒。`tests/test_b_edge_bridge.py::test_throttle_with_the_measured_capture_beat` 复现了这两个数。默认值仍是设计里的 0.002，要不要改由设计定。
+- 每帧各段（`obs` 的 `b_ms`，毫秒，p50 / p95，四次 20–30 秒录制的范围）：
+
+| 段 | room1（树莓派的 960×540 JPEG） | room2（相机原始 MJPG，画面里没有人） |
+|---|---|---|
+| `dec` | 8.7–10.4 / 9.8–11.7 | 8.3–10.0 / 9.1–14.0 |
+| `pipe`（NV12 转换 + 管道往返 − `body`） | 6.1–7.5 / 8.2–9.4 | 6.6–7.7 / 9.4–14.5 |
+| `body`（bpu_server 自报） | 15.1–16.2 / 16.7–19.0 | 12.4–13.1 / 14.0–14.1 |
+| `post` | 2.7–3.8 / 3.4–5.4 | 0.1–1.3 / 0.2–1.6 |
+| `total` | 33.3–37.7 / 36.6–40.2 | 28.6–30.4 / 31.7–37.2 |
+
+- 端到端延迟 `t_proc − t_cap`：room1 p50 50–53 ms、p95 54–57 ms（raw 模式；cascade 时 p50 71.6 ms，含 A 的 a_proc 24 ms）；room2 p50 29–31 ms、p95 32–36 ms。
+- 整板 CPU 24–36%（两个工作线程各 10–15 帧/秒时），`bpu.core_ratio` 0.11–0.20。
+- 检出情况：room1 的画面里一个人侧坐在三米外的课桌前、逆光。录制 `smoke_raw_02`（每三帧取一）303 条里 289 条有 1 人，17 个点基本都可见；录制 `smoke_raw_03_tol7ms`（每两帧取一）的 30 秒里是成段检出（0–6、16–18、26–29 秒）和成段空，178 条里 139 条有人，空的时候每秒 1 条空记录（`empty_fps`）。是人在动还是模型漏检，隔着网络判断不了。room2 的画面几乎全黑（只有几个 LED 的光点），没有人，所以每秒 1 条空记录。
+- 控制信道（PC 上 `scripts/b_ctl.py`，真机上逐条试过）：ping、status、set_config（`target_fps`、`thumbs`、`max_persons`、`kps_conf_min`，应答回完整配置）、set_a_mode（转发到树莓派，cascade 和 raw 都切成功）、set_rate_limit（500 和 0，数值原样进 A 的 `kbps`）、capture（两个房间各一张 960×540、质量 85，B 不落盘）。`producer: gpu` 回 `{"ok":false,"error":"producer gpu is not available in this build (bpu only)"}`，不认识的命令回 `unknown cmd`，`v: 2` 回 `unsupported v: 2`。`thumbs` 打开 8 秒收到 87 条 obs 和 14 条 thumb。
+- 分区检测在树莓派上（人坐在课桌前，40 帧，`models/detect.tflite`）：整帧 23/40 检出，分数中位 0.50，18.4 ms；只看 `[480, 220, 800, 640]` 时 40/40，分数中位 0.73，17.3 ms，框在 1280×720 的 `[541, 353, 648, 500]` 附近。用 cascade 加这个区域推流时，B 收到的 167 条里 `a_gate` 为真的 156 条，门控没看到人而 B 看到的 3 条。
+- 录下来的真实记录在 PC 的 `data/obs_smoke/`（不入库），每行 `{"topic", "t_rx", "parts"}`，`parts` 是包括主题在内的各段的 base64。
+- 板上能跑 pytest：系统 Python 里有 pytest 6.2.5。把 `tests/test_tracker.py`、`tests/test_b_edge_bridge.py` 拷到 `/tmp` 下一个目录，`cd /root/edge_trio && python3 -m pytest -p no:cacheprovider -o pythonpath=/root/edge_trio --rootdir=/root/edge_trio <目录>`，Python 3.10.12 下 83 条全过（相机和 BPU 是替身）。
+- 操作上踩的坑（都是实测）：`cd … && cmd &` 和 `cd … && { cmd & …; }` 里 `$!` 是子 shell 的 pid，不是程序的；写成 `setsid nohup sh -c 'cd … && exec python3 …' > log 2>&1 < /dev/null &`。树莓派上 `scripts/deploy_pi.sh --start` 的 ssh 会话有两次在程序已经起来之后还不关，要按 pid 杀那条 `sshd: <用户>@notty`（别杀当前这一条）。bash 脚本里 `"${VAR:?…}"` 的提示文字不能带撇号（`Pi's` 会让整条脚本报找不到匹配的引号）。`ping -c` 对不通的地址会一直等，加 `-W`。`timeout` 只杀直接子进程：`timeout … ssh … | tail` 里 ssh 超时后管道还等得到它的孙进程，要连 `timeout` 后面那一层一起包。
+
+### 1.8 电源管理与端到端冒烟（2026-12-22/23，`pc/power.py`、`scripts/smoke_e2e.py`）
+
+- `PowerManager.on()` 在两块板子干净时 6.9–37.1 秒开机（20 次，其中 19 次在 20 秒以内）：先清理两个板子各一次 ssh，起 A，起 B，再等 B 的 status（运行中、A 可达、A 的帧 1 秒内到过、room2 处理过帧；最多等 60 秒，每 10 秒记一条进度）。`off()` 之后两块板子上没有本项目的进程，端口 5555–5558 空闲，pid 文件已删（每次都核对）。
+- **没人的房间按设计每秒只有 1 条记录**（`empty_fps` 1.0，design.md 3.2），所以冒烟测试早先的判据“两个房间每秒不低于 5 条记录”在没人（或人只出现一会儿）的房间里过不了：默认配置下两个房间各 0.92–0.96 条记录/秒，而 B 的工作线程 room1 9.8–9.9 帧/秒、room2 11.7–11.8 帧/秒——链路是通的。2026-12-23 上报后 design.md 0 的验收改成：两个房间 B 的处理帧率都不低于每秒 5 帧；没人的记录按 `empty_fps` 的节奏到（每秒 0.5–1.5 条）；有人的记录不被节流；按 seq 没有丢帧。`scripts/smoke_e2e.py` 照此判，默认配置下退出码 0（见下面的表）。下面这张表是改判据之前用 `--empty-fps 30` 等参数量的链路本身，留作数据：
+
+| 运行（都是 20 秒） | B 的节流容差 | A 的帧率 / A→B 码率 | room1 记录/秒（B 处理帧率） | room2 记录/秒（B 处理帧率） | room1 端到端 p50 / p95 | room2 端到端 p50 / p95 | 旧判据（两个房间 ≥5 条/秒）下的退出码 |
+|---|---|---|---|---|---|---|---|
+| 默认配置，2 次 | 0.002 | 30 / 507–526 KB/s | 0.92–0.95（9.8–9.9） | 0.94–0.96（11.7–11.8） | 43.4–43.5 / 124–306 ms | 27.8–28.3 / 32 ms | 1（只因为没人的记录被节流） |
+| `--empty-fps 30` | 0.002 | 30 / 553 KB/s | 9.42（9.9） | 11.85（12.0） | 42.7 / 160 ms | 27.6 / 32 ms | 0 |
+| `--empty-fps 30` | 0.007 | 30 / 556 KB/s | 13.15（13.8） | 15.08（15.0） | 43.3 / 95 ms | 29.5 / 35 ms | 0 |
+| `--empty-fps 30 --sample-every 2` | 0.002 | 15 / 292 KB/s | 8.56（9.9） | 11.76（11.8） | 43.7 / 229 ms | 29.1 / 33 ms | 0 |
+| `--empty-fps 30 --sample-every 2` | 0.007 | 15 / 272 KB/s | 12.91（14.0） | 15.03（15.0） | 45.0 / 138 ms | 30.6 / 34 ms | 0 |
+| `--empty-fps 15`，3 次 | 0.002 | 30 / 453–556 KB/s | 8.55–9.04（9.5–10.0） | 10.02–10.25（11.8） | 42.2–45.2 / 94–184 ms | 29.0–29.3 / 34 ms | 0 |
+
+- 所有运行里按 seq 统计的丢帧都是 0，解码错误和处理错误都是 0；B 的 `dropped` 0、`bpu.restarts` 0；整板 CPU 17.3–26.6%，`bpu.core_ratio` 0.08–0.18。
+- room1 比 room2 慢，不是 A→B 这一跳的带宽问题：A 降到 15 帧/秒（码率 553 → 292 KB/s）之后 room1 的记录帧率和端到端延迟都没有变好；把 B 的节流容差从 0.002 放到 0.007，room1 就到 13.15 条/秒（1.7 节在 5 GHz 好链路上量到的是 15.00）。默认值没有改。
+- 端到端 `t_proc − t_cap`：room1 p50 42–45 毫秒，room2 p50 28–31 毫秒。到 PC 的 `t_rx − t_cap`（用流水线测得的 `off_bp`，−1.268 到 −1.274 秒，往返 29–34 毫秒）p50 47–72 毫秒、p95 311–514 毫秒：两个房间的 p95 都由 X3→PC 这一跳的抖动决定（同时段 PC→X3 的 ping 最大 280–483 毫秒）。
+- B 对 A 的 ping 偶尔失败：11 次里 2 次在查 status 的那一刻 `a_reachable` 是假（帧仍在到，`a_last_frame_age_s` 0.01–0.02 秒；`off_ab` 开机 1 秒后就测到了，−0.019 到 −0.021 秒）。
+- `--empty-fps 15` 有个量测上的坑：它和 A 的 64 毫秒采集节拍（32/32/36）相等，相邻两帧间隔 64 毫秒时后一条空记录被吞掉，所以同样条件下记录帧率比 `--empty-fps 30` 低（上表最后两行和第一、二行比；另有 2 次带 `--sample-every 2` 或 `--throttle-tol 0.007` 的运行也受它影响，没有列表）。量链路用 `--empty-fps 30`。
+- 这次 A→B 码率是 453–556 KB/s，1.7 节那次是 1341–1358 KB/s，同样是 raw 模式 30 帧/秒；两次的画面不同（这次是深夜的暗画面，推断 JPEG 更小），没有单独量。
+- 录下的记录在 PC 的 `data/obs_smoke/smoke_e2e_*.jsonl`（`record_obs.py` 的格式，不入库）。
+- **默认配置下按新判据的三次运行**（2026-12-23 01:10–01:11，X3 的 Wi-Fi 看门狗装好之后；三次都是退出码 0，按 seq 丢帧 0、解码/处理错误 0、关机后两块板子干净）。这几次 room1 里有人（第三个人一直在），room2 没有：
+
+| 开机 | B 处理帧率 room1 / room2 | room1 记录/秒（有人的 / 没人的） | room2 记录/秒（没人的） | room1 端到端 p50 / p95 | room2 端到端 p50 / p95 | 有人的记录占比 room1 | PC→X3、PC→树莓派 各 20 次 ping |
+|---|---|---|---|---|---|---|---|
+| 8.2 s | 10.0 / 11.8 | 1.18（0.20 / 1.02；有人的相邻两条最近 0.099 秒；没人的间隔 1.00–1.10 秒） | 0.95（间隔 1.00–1.10 秒） | 45.6 / 51.4 ms | 28.3 / 34.8 ms | 4/24 = 16.7% | 丢包 0%、p50 4.5 ms；丢包 0%、p50 7.0 ms |
+| 6.9 s | 10.3 / 12.0 | 3.53（2.07 / 1.51；最近 0.061 秒；间隔 1.00–1.10 秒） | 0.96（间隔 1.00–1.10 秒） | 50.4 / 59.2 ms | 28.4 / 31.0 ms | 41/71 = 57.7% | 丢包 0%、p50 7.0 ms；丢包 0%、p50 8.5 ms |
+| 6.9 s | 10.2 / 11.9 | 9.48（7.82 / 1.71；最近 0.055 秒） | 0.95（间隔 1.00–1.10 秒） | 50.4 / 56.6 ms | 29.9 / 35.3 ms | 155/189 = 82.0% | 丢包 0%、p50 4.5 ms；丢包 0%、p50 4.0 ms |
+
+  到 PC 的 `t_rx − t_cap` 这三次 p50 46–73 毫秒、p95 59–92 毫秒（X3 在 2.4 GHz 小区上，PC→X3 的 ping 最大 27–56 毫秒）。第三次的仪表盘状态：room1 `present`，#1 坐着、已坐 18.7 秒；room2 `empty`。A→B 码率 565–783 KB/s。
+- 同一夜里默认配置下的另外几次：00:50–00:53 三次退出码 1，是真实的链路退化（X3 当时又被路由器放回 5 GHz 小区：room1 的 B 处理帧率 1.8–5.2 帧/秒、A→B 91–302 KB/s、没人的记录最大间隔 4.6–8.8 秒、room1 端到端 p95 3.6–9.3 秒，PC→X3 丢包 15–25%）；01:03、01:04 两次退出码 0；01:04:37 一次链路中断——看门狗在 01:04:20–01:04:31 重新关联（journal 里 `reason=3 locally_generated=1`），记录在窗口结束前 4.5 秒就停了、B 的 status 查询 3 秒超时，退出码 1，等 2 分钟后重跑通过。
+- 判据里“有人的记录不被节流”是这样判的：相邻两条有人的记录在 B 的时钟上最近的间隔——B 在相邻两帧上都看到人时这个间隔就是一个处理间隔（上面三次是 0.055–0.099 秒）；如果至少有 3 条有人的记录而相邻两条最少也隔 1 秒（`1 / empty_fps`），就判为被节流。只有 1–2 条有人的记录时判不了（和漏检分不开），只报告。窗口开头到第一条记录、最后一条记录到窗口结尾的空当也按没人的记录的间隔算（超过 2 秒判为链路断了）。
+- **交叉审核后的修正（2026-12-23 02:15–02:18，同步后都在板上实测过）：**
+  - 5557 或 5558 被别的进程占着时，桥接程序原来要么永远卡在 `ctx.term()`、两个 `bpu_server` 停不掉，要么控制线程悄悄死掉而程序照常“up”。现在两个端口都在启动线程之前、在调用方线程里绑定：在板上用替身 PUB 占住端口再启动 `b_edge.bridge_main`，两种情况都是 1 秒内以退出码 1 结束（`cannot start: Address already in use`），板上没有残留的 `bpu_server` 或桥接进程。
+  - `status` 的 `rooms.<room>.dropped` 原来只计 BPU 掉线时的帧，槽位里被新帧覆盖的数（`LatestSlot.dropped`）没有读；现在两者相加（design.md 3.4）。02:17 那次 20 秒运行（room1 里有人，133 条有人的记录，A→B 870 KB/s）room1 的 `dropped` 是 4、room2 是 0——之前这样的覆盖显示为 0。之前所有“B 的 dropped 0”都不说明有没有过载。
+  - 板上的 `pc/activity/`（Python 3.10.12）随这次同步也更新了（`events.py` 多了 `sit.rooms`，`room.py`、`posture.py`、`motion.py` 的 `reconfigure`），`import pc.activity.events` 在板上通过。
+  - `python -m pc.power on` 现在开机后留在前台守着（流水线在它自己的进程里），直到 Ctrl+C、SIGTERM 或 `--duration N` 秒，然后关机再退出；`status` 一律问两块板子（一个新进程自己没有流水线，只看本进程标志永远是 off）。
 
 ## 2. 树莓派 5（端侧 A，房间 1）
 
@@ -153,10 +223,10 @@ BPU 通路每帧各段的耗时（2026-12-22，`b_edge/selftest_bpu.py`，p50，
 |---|---|---|
 | 板型 | Pi 5 Model B（4 GB），Ubuntu 24.04，Python 3.12，内核 6.8 | 实测 |
 | 网络 | 只有 Wi-Fi（wlan0）；和 PC、X3 同一网段；三台都在同一个 Tailscale 网络里，局域网内直连。地址见 `config.local.json` | 实测 |
-| 摄像头 | USB 全局快门相机（`32e4:0234`），`/dev/video0`，MJPG，720p@30 稳定；必须显式设 FOURCC=MJPG | 实测 |
+| 摄像头 | USB 全局快门相机（`32e4:0234`），`/dev/video0`，MJPG，720p@30 稳定；必须显式设 FOURCC=MJPG。和 X3 的相机一样，`CAP_PROP_BUFFERSIZE=1` 会把帧率砍半：1280×720 MJPG 实测 15.6 帧/秒（原始）/15.0（转换后），驱动默认或 2 个缓冲时 30.0（2026-12-22 实测；`a_edge/sources.py` 沿用上一版的这一行已在当天去掉）。MJPG 1280×720 原始帧约 113 KB | 实测 |
 | Python 环境 | 上一版项目留下的虚拟环境（路径见 `config.local.json` 的 `pi_python`）里已有 opencv 5.1、pyzmq 27.3、numpy 2.5、ai-edge-litert，本项目的端侧代码可以直接用这个解释器跑 | 实测 |
-| 时钟 | 系统显示已同步，但和 PC 相差约 0.8 秒；偏移永远现测，不要假设 | 实测 |
-| 端侧每帧耗时 | raw 5.9 ms，event 12.2 ms，cascade 23.6 ms（检测 19 ms），privacy 29.4 ms | 上一版实测 |
+| 时钟 | 系统显示已同步，但和 PC 相差约 0.8 秒；偏移永远现测，不要假设。2026-12-22 21:23–21:50 桥接程序测得树莓派 − X3 是 +0.008 到 +0.013 秒（三次启动各一个值，一次启动内每 60 秒重测不变），同一次 PC 上 `scripts/b_ctl.py ping` 测得 X3 − PC 是 −1.16 秒（往返 46 毫秒） | 实测 |
+| 端侧每帧耗时 | raw 5.9 ms，event 12.2 ms，cascade 23.6 ms（检测 19 ms），privacy 29.4 ms。2026-12-22：raw 模式 1280×720 → 960 宽 q75，30.0 帧/秒、1337 KB/s，a_proc 5.5–6.2 ms；cascade 加一个 `--zone`、人在座时每帧都发，a_proc 24.4 ms | 上一版实测 / 实测 |
 
 ## 3. PC（输出端）
 
@@ -174,4 +244,9 @@ BPU 通路每帧各段的耗时（2026-12-22，`b_edge/selftest_bpu.py`，p50，
 | 2026-12-21 | X3：为 PC 生成的专用密钥写入 `/root/.ssh/authorized_keys`；`pip3 install pyzmq`（27.3.0）；安装 Tailscale 1.106.6 静态版到 `/usr/sbin`，`tailscaled.service` 已启用并运行，`/etc/default/tailscaled` 设了端口 41641；发起 `tailscale up --hostname=rdk-x3 --accept-dns=false`。 |
 | 2026-12-22 | X3：用户完成授权，设备以 `rdk-x3` 加入 Tailscale 网络，与 PC 在局域网内直连。root 密码按用户的决定保持出厂默认，暂不修改。 |
 | 2026-12-22 | X3：新建 `/root/edge_trio/`（`x3_dir`），由 `scripts/deploy_x3.sh` 同步了 `common/`、`b_edge/`、`pc/activity/`、`scripts/x3_probe/`；用板上的 g++ 编出 `b_edge/bpu_server/bpu_server` 和 `bpu_server/smoke_kps`（`build.sh`）；自检的叠图在 `b_edge/selftest_out/`。没有装包，没有改系统配置，没有常驻进程。 |
-| 2026-12-22 | X3：跑过厂商的 ROS 节点做参照（`hobot_image_publisher`、`hobot_codec`、`mono2d_body_detection`，都是板上已有的包，用完已停），产物 `b_edge/selftest_data/vendor_ref.jsonl`。同一天板子在 14:09–14:18 之间重启过一次（`uptime` 归零，journal 里前一次启动的最后一条是 13:52:49，没有正常关机的记录，`/sys/fs/pstore` 为空）：不是我们这边触发的，重启前最后一条板端命令是 13:51 的一次单帧探测、已正常结束，原因不明，可能是供电或人为断电。重启后板子的时钟先是回到 2025-06-04（14:24 查时 `System clock synchronized: no`），18:25 再看已经同步（期间 `tar` 同步报几百条 “time stamp … in the future”，不影响文件内容）；重启前它是准的。重启后 Wi-Fi 明显变差（ping 丢包三成、ssh 连接超时），`config.local.json` 的 `x3_host` 已由机主改成 Tailscale 地址。 |
+| 2026-12-22 | X3：跑过厂商的 ROS 节点做参照（`hobot_image_publisher`、`hobot_codec`、`mono2d_body_detection`，都是板上已有的包，用完已停），产物 `b_edge/selftest_data/vendor_ref.jsonl`。同一天用户给板子断电、把它挪到另一个房间（14:09–14:18 之间重启），之后又挪了一次，现在的位置信号很好（−42 dBm）。重启后板子的时钟先回到 2025-06-04：这块板子没有断电续航的时钟，每次上电都这样，已经用开机对时服务解决（见下一行）。第一次挪到的位置 Wi-Fi 很差（−81 dBm，ping 丢包 25%，ssh 频繁超时），期间 `config.local.json` 的 `x3_host` 改成了 Tailscale 地址。 |
+| 2026-12-22 | X3：加了开机对时服务 `boot-time-sync.service`（`/usr/local/sbin/boot_time_sync.py`：向 ntp.aliyun.com、ntp.tencent.com、ntp.ubuntu.com 做一次 SNTP，这三个是从板上测过能应答的服务器，然后拨动时钟；拨不准每 3 秒重试，约两分钟）。`tailscaled.service` 加了 drop-in（`/etc/systemd/system/tailscaled.service.d/10-wait-for-clock.conf`）：排在对时之后启动，启动前先等时钟合理（最多 150 秒）。`/etc/ntp.conf` 加了阿里云和腾讯两个 server（备份在 `ntp.conf.bak-20261222`）。实测一次真实的断电重启：上电后第 17 秒时钟拨准，第 25 秒 Tailscale 进入运行状态。另外 `/root/edge_trio/data/room_scale/` 下放了一组不入库的书桌样本（6 帧和 GPU 参照）。 |
+| 2026-12-22 | X3：`scripts/deploy_x3.sh --no-build` 同步了第二批的 `common/`、`b_edge/`、`scripts/x3_probe/`；21:23–21:50 跑了四次 `b_edge/bridge_main.py`（带两个 `bpu_server` 子进程）和几个相机、到达间隔的探测脚本，用完都停了，端口 5555–5558 空闲。为了量帧到达间隔，`iw dev wlan0 set power_save off` 关过两次各约 12 秒，量完立即 `set power_save on` 恢复。`/tmp` 下的日志和探测脚本已删。没有装包，没有改系统配置。 |
+| 2026-12-22 | 树莓派：`scripts/deploy_pi.sh` 新建了 `~/edge_trio`（`pi_dir`），同步了 `a_edge/`、`common/`、`models/detect.tflite`；推流用 `pi_python` 指向的现成解释器，没有装包。跑过 raw 推流、cascade 加区域的推流和两个探测脚本（相机缓冲数、分区检测），用完都停了，端口 5555–5556 空闲；两条没关掉的 ssh 会话按 pid 杀了；`edge.pid`、`edge.log` 和 `/tmp` 下的探测脚本已删。`/tmp` 里原有的 `stop_pi_memoryarena.sh`、`verify_pi_stopped.sh` 不是这个项目的，没动。 |
+| 2026-12-22–23 | 两块板子（集成批次）：`deploy_pi.sh` 同步了 `a_edge/`、`common/`；`deploy_x3.sh` 同步并重新编译了 `bpu_server`（23:40，脚本最后一次 ssh 超时，文件已核对）。用替身进程 `sleep 31` 在两块板子的 `/tmp/edge_trio_launch_test` 下验证了后台启动的写法（目录已删）。`scripts/smoke_e2e.py` 跑了 22 次（1.8 节），每次 A 的推流和 B 的桥接各起、停一次；结束时两块板子上没有本项目的进程，端口 5555–5558 空闲，`edge.log`、`bridge.log`、两个 pid 文件已删（最后一次 02:18 核对）。02:15 用 `deploy_x3.sh --no-build` 同步了交叉审核修正后的 `b_edge/bridge_main.py` 和 `pc/activity/`，之后在板上各启动了一次 5557、5558 被占的桥接程序（各 1 秒退出，无残留）和一次冒烟测试。X3 上为量丢包把 Wi-Fi 省电关过两次各约 1 分钟（量完都恢复成开），做了一次 `iw dev wlan0 scan`。没有装包，没有改系统配置；X3 的 Wi-Fi 小区切换是路由器自己做的，没有动它。 |
+| 2026-12-23 | X3：`bash scripts/x3_setup/install.sh`（从仓库运行）重装并整理了开机自恢复的一整套：`boot-time-sync.service`（把 `StartLimitIntervalSec=0` 从 `[Service]` 挪到了它该在的 `[Unit]`，系统此前一直在忽略这一行）、tailscaled 的 drop-in、`/etc/ntp.conf` 的两个 server；新增 Wi-Fi 看门狗 `wifi-guard.sh`、`wifi-guard.service`、`wifi-guard.timer`（每分钟一次）和它的站点配置 `/etc/default/wifi-guard`（连接名、优先小区的 BSSID、网关，安装脚本在板上探测出来）。连接配置 `TP-LINK_B5EA` 被改成：`802-11-wireless.band bg`、`802-11-wireless.bssid` 指向 2.4 GHz 小区、`connection.autoconnect-retries 0`、`802-11-wireless.powersave disable`。起因：00:42 路由器把板子从 2.4 GHz 小区踢回 5 GHz 小区（信号 −52 dBm，链路质量 74），对 PC 丢包 20%、对树莓派 50%，冒烟测试过不了。看门狗第一次运行（00:57）8 秒内把板子带回 2.4 GHz 小区；之后 PC 到 X3 的 ping 60 发 60 收，X3 到网关 50 发 50 收，树莓派到 X3 的 TCP 吞吐 5.84 MB/s。两块板子互相 ping 仍有 5–10% 的小包丢包，桥接程序在跑、链路有负载时 PC 到 X3 还会到 35%，原因没有查清。看门狗的日志在 `/var/log/wifi-guard.log`。 |

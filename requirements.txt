@@ -6,4 +6,6 @@ pyzmq>=26.0
 fastapi>=0.115
 uvicorn[standard]>=0.30
 pytest>=8.0
+# 只给测试用：starlette 的 TestClient 靠它（tests/test_app.py），装完 pytest 再装
+httpx2>=2.0
 onnxruntime-directml>=1.20

@@ -456,3 +456,45 @@ def test_a_clean_sequence_of_the_same_stool_is_sitting():
     room = make()
     snap = feed(room, 0.0, 2.0, lambda t: [rec(1, stool())])
     assert snap.persons[0].posture == "sitting" and snap.persons[0].motion == "still"
+
+
+# ------------------------------------------------------------ reconfigure
+
+def test_reconfigure_applies_new_thresholds_to_the_live_tracks():
+    """RoomState.reconfigure (the dashboard changed a key): every track takes
+    the new values at once and nobody is forgotten."""
+    room = make()
+    feed(room, 0.0, 1.0, lambda t: [rec(1, STAND)])
+    seen = room.persons[1].first_seen_t
+    from pc.activity.motion import MotionConfig
+    room.reconfigure(RoomConfig(person_lost_s=5.0, box_tau_s=0.0),
+                     PostureConfig(hold_s=0.0), MotionConfig(hold_s=0.0))
+    assert room.cfg.person_lost_s == 5.0 and room.max_dt_s == 2.0
+    tr = room._tracks[1]
+    assert tr._tau == 0.0 and tr._posture.cfg.hold_s == 0.0 and tr._motion.cfg.hold_s == 0.0
+    assert room.persons[1].id == 1 and room.persons[1].first_seen_t == seen
+    snap = feed(room, 1.0, 3.0, lambda t: [])                        # 3 s of empties: under the new 5 s
+    assert snap.occupancy == HOLD and len(snap.persons) == 1        # the old 2 s would have dropped them
+    room.reconfigure()                                              # nothing given: nothing changes
+    assert room.cfg.person_lost_s == 5.0
+
+
+def test_reconfigure_applies_the_hysteresis_hold_to_the_people_already_tracked():
+    """Review 2026-12-23: posture.hold_s / motion.hold_s were read only when a person
+    first appeared, so a track kept its old hold after /api/config changed the key."""
+    from pc.activity.motion import MotionConfig
+    room = make(posture_cfg=PostureConfig(hold_s=5.0), motion_cfg=MotionConfig(hold_s=4.0))
+    snap = feed(room, 0.0, 1.0, lambda t: [rec(1, STAND)])            # one second of standing: under the 5 s hold
+    assert snap.persons[0].posture == UNKNOWN and snap.persons[0].motion == UNKNOWN
+    tr = room._tracks[1]
+    assert tr._posture._hy.hold_s == 5.0 and tr._motion._hy.hold_s == 4.0
+    room.reconfigure(posture_cfg=PostureConfig(hold_s=0.0), motion_cfg=MotionConfig(hold_s=0.0))
+    assert tr._posture._hy.hold_s == 0.0 and tr._motion._hy.hold_s == 0.0
+    snap = feed(room, 1.0, 0.5, lambda t: [rec(1, STAND)])            # the next records are judged with the new hold
+    assert snap.persons[0].posture == "standing" and snap.persons[0].motion == "still"
+    room.reconfigure(posture_cfg=PostureConfig(hold_s=100.0))        # and a longer hold holds the label again
+    snap = feed(room, 1.5, 1.0, lambda t: [rec(1, SIT, SIT_BOX)])
+    assert snap.persons[0].posture == "standing" and snap.persons[0].motion == "still"
+    room.reconfigure(posture_cfg=PostureConfig(hold_s=0.0))
+    snap = feed(room, 2.5, 0.3, lambda t: [rec(1, SIT, SIT_BOX)])
+    assert snap.persons[0].posture == "sitting"

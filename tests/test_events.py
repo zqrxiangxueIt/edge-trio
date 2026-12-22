@@ -639,3 +639,90 @@ def test_the_pause_timeout_is_the_room_s():
     assert not hasattr(EventConfig(), "unknown_reset_s")
     assert EventDetector(room_cfg=RoomConfig(unknown_reset_s=30.0)).unknown_reset_s == 30.0
     assert EventDetector().unknown_reset_s == RoomConfig().unknown_reset_s
+
+
+def test_sit_rooms_key_names_the_rooms_that_judge_prolonged_sitting():
+    """design.md 0: ``sit.rooms`` (default room1) names the rooms where prolonged sitting
+    is judged; a name, a comma-separated string or a list all go in (review 2026-12-23:
+    the key did not exist and room2 raised prolonged_sit like room1)."""
+    assert event_keys()["sit.rooms"] == ("room1",) and EventConfig().sit_rooms == ("room1",)
+    assert event_from_keys({"sit.min_s": 60}).sit_rooms == ("room1",)              # not given: the default
+    assert event_from_keys({"sit.rooms": "room1,room2"}).sit_rooms == ("room1", "room2")
+    assert event_from_keys({"sit.rooms": ["room2"]}).sit_rooms == ("room2",)
+    assert event_from_keys({"sit.rooms": "room2,room2,"}).sit_rooms == ("room2",)
+    assert event_from_keys({"sit.rooms": ""}).sit_rooms == () and event_from_keys({"sit.rooms": []}).sit_rooms == ()
+    for bad in (["room3"], "kitchen", 3, [1], {"room1": True}):
+        with pytest.raises(ValueError):
+            event_from_keys({"sit.rooms": bad})
+
+
+def test_prolonged_sit_is_judged_only_in_sit_rooms():
+    room2, det = make(room="room2", ecfg=EventConfig(sit_min_s=10.0))
+    assert det.judges_sit("room1") and not det.judges_sit("room2")
+    _, ev = drive(room2, det, 0.0, 15.0, lambda t: [rec(1, SIT)])
+    assert ev == [] and det.sit_progress("room2", 1) is None           # sitting in room2: no timer, no event
+    room1, det = make(ecfg=EventConfig(sit_min_s=10.0))
+    _, ev = drive(room1, det, 0.0, 15.0, lambda t: [rec(1, SIT)])
+    assert types(ev) == [PROLONGED_SIT] and det.sit_progress("room1", 1).active
+    room2, det = make(room="room2", ecfg=EventConfig(sit_min_s=10.0, sit_rooms=("room1", "room2")))
+    _, ev = drive(room2, det, 0.0, 15.0, lambda t: [rec(1, SIT)])
+    assert types(ev) == [PROLONGED_SIT] and det.sit_progress("room2", 1).sit_s >= 10.0   # configured: judged
+    room1, det = make(ecfg=EventConfig(sit_min_s=10.0, sit_rooms=()))
+    _, ev = drive(room1, det, 0.0, 15.0, lambda t: [rec(1, SIT)])
+    assert ev == [] and det.sit_progress("room1", 1) is None           # fall and inactivity still run there
+    assert all(e.type != PROLONGED_SIT for e in ev)
+
+
+# ------------------------------------------- sit progress for the dashboard
+# The posture label lags the body by its 1 s hold, so a break shows in the
+# progress about a second after the person stood up; the tests allow for it.
+
+def test_sit_progress_is_the_alerts_own_clock():
+    """EventDetector.sit_progress (read by pc.pipeline): None before the person
+    exists; the clock runs through a short break; a long break ends the sit and
+    the next one is a new serial; the alert's time and duration are the event's."""
+    room, det = make(ecfg=EventConfig(sit_min_s=5.0, sit_break_s=2.0))
+    assert det.sit_progress("room1", 1) is None                       # never seen
+    t1, ev = drive(room, det, 0.0, 3.0, lambda t: [rec(1, SIT)])
+    assert ev == []
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.break_s is None and prog.fired_t is None and prog.serial == 1
+    assert 1.0 <= prog.sit_s <= 2.1                                   # since the posture confirmed (hold 1 s)
+    before = prog.sit_s
+
+    t2, _ = drive(room, det, t1, 1.3, lambda t: [rec(1, STAND)])     # up: a break, shorter than sit_break_s
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.serial == 1 and prog.break_s is not None
+    assert prog.break_s <= 0.3 + 1e-6 and prog.sit_s >= before + 1.2  # the clock ran on through it
+    t3, _ = drive(room, det, t2, 1.3, lambda t: [rec(1, SIT)])       # back: the same sit
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.serial == 1 and prog.sit_s > before + 2.4
+    assert prog.break_s is None                                       # once the sitting label is back
+
+    t4, _ = drive(room, det, t3, 3.5, lambda t: [rec(1, STAND)])     # longer than sit_break_s
+    prog = det.sit_progress("room1", 1)
+    assert prog.active is False and prog.sit_s == 0.0 and prog.break_s is None
+
+    t5, ev = drive(room, det, t4, 7.0, lambda t: [rec(1, SIT)])      # a new sit, long enough to alert
+    prog = det.sit_progress("room1", 1)
+    assert prog.serial == 2 and prog.active and types(ev) == [PROLONGED_SIT]
+    (e,) = ev
+    assert prog.fired_t == pytest.approx(e.t) and prog.fired_sit_s == pytest.approx(e.data["sit_s"])
+    assert prog.fired_sit_s == pytest.approx(5.0) and prog.sit_s >= prog.fired_sit_s
+
+
+def test_sit_progress_freezes_while_paused_and_goes_with_the_person():
+    room, det = make(ecfg=EventConfig(sit_min_s=100.0))
+    drive(room, det, 0.0, 3.0, lambda t: [rec(1, SIT)])
+    blank = lambda t: [rec(1, sp.blank(), sp.box_of(SIT))]
+    drive(room, det, 3.0, 1.5, blank)                                # the sitting label outlives ...
+    frozen = det.sit_progress("room1", 1)
+    assert frozen.active                                             # ... the keypoints by its hold, then pauses
+    drive(room, det, 4.5, 1.0, blank)
+    assert det.sit_progress("room1", 1) == frozen                    # nothing moved, nothing lost
+    drive(room, det, 5.5, 2.1, lambda t: [])                         # debounced nobody
+    assert det.sit_progress("room1", 1) is None
+    drive(room, det, 7.6, 3.0, lambda t: [rec(1, SIT)])
+    assert det.sit_progress("room1", 1).sit_s < 2.5                  # a new person: the clock starts over
+    det.reset("room1")
+    assert det.sit_progress("room1", 1) is None

@@ -1,0 +1,17 @@
+[Unit]
+Description=Step the system clock from NTP once at boot (the RDK X3 has no RTC battery)
+After=network-online.target NetworkManager-wait-online.service
+Wants=network-online.target
+Before=ntp.service tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /usr/local/sbin/boot_time_sync.py
+TimeoutStartSec=0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

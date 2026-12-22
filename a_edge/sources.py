@@ -85,14 +85,15 @@ class CameraSource(Source):
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.cap.set(cv2.CAP_PROP_FPS, fps)
-        # keep the driver queue shallow: a deep queue adds one frame-period
-        # of latency per buffered frame (60-150ms observed on MJPG cams).
-        # The grabber thread's continuous draining is the real fix; this is
-        # belt-and-braces for drivers that honour it (V4L2 does).
-        try:
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        except Exception:
-            pass
+        # NOT CAP_PROP_BUFFERSIZE = 1 (what this did until 2026-12-22): with a
+        # single V4L2 buffer the camera has nothing to fill between a frame
+        # being read and the buffer being handed back, so a reader that takes
+        # longer than a frame period sees every other frame.  Measured on the
+        # Pi 5 with the Global Shutter Camera at 1280x720 MJPG: 15.6 fps raw /
+        # 15.0 converted with BUFFERSIZE = 1, 30.0 fps with the driver default
+        # (the same on the RDK X3 camera, b_edge/bridge_main.py).  A stale
+        # backlog is prevented by the grabber thread reading as soon as a frame
+        # is there -- which is what the comment below always said was the real fix.
         self._fps = fps
         self._index = index
         self._warned = False

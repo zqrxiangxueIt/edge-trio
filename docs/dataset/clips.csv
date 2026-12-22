@@ -1,0 +1,3 @@
+file,room,duration_s,frames,recorded,sha256
+desk_walk.mjpg,room1,300.0,9000,2026-12-22,7c87cbdcc59c2db8d4d70c4b1fce1ff21e168ee0ab53084f353d3d178144cf0b
+desk_walk.mjpg,room2,300.0,9000,2026-12-22,2e5f6294605331cc4ed423c33d1e3a50c41ef067678f0ae8ef2205d1360b44aa

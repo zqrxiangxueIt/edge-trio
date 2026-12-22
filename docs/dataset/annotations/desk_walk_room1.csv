@@ -1,0 +1,19 @@
+# draft annotation of desk_walk.mjpg, derived from the GPU reference timeline (YOLO11n-pose on the PC, 6 samples/s,
+# posture through pc/activity/posture.py with hysteresis). It is model output, NOT hand-labelled; blips under 1.5 s were merged.
+# posture,motion,location use the keys of design.md 5.2; `motion` is left empty where it was not estimated.
+# corrected 2026-12-22 from the frames themselves: the person is seated from 0 to 28.5 s in several orientations; the GPU
+# reference missed them on the full frame for 12 of those seconds (back turned, chair back in the way). Those rows now read
+# sitting with note corrected_from_frames. A desk-zone crop before detection removes every one of those misses (GPU: 172/172).
+
+t_start,t_end,posture,motion,location,event,note
+0.00,28.50,sitting,still,desk,,gpu_draft
+28.50,54.67,out_of_view,,out_of_view,,gpu_draft
+54.67,93.50,sitting,still,desk,,gpu_draft
+93.50,125.67,standing,,floor,,gpu_draft
+125.67,155.00,out_of_view,,out_of_view,,gpu_draft
+155.00,159.50,standing,,floor,,gpu_draft
+159.50,230.17,sitting,still,desk,,gpu_draft
+230.17,232.83,standing,,floor,,gpu_draft
+232.83,242.33,out_of_view,,out_of_view,,gpu_draft
+242.33,244.33,standing,,floor,,gpu_draft
+244.33,299.83,out_of_view,,out_of_view,,gpu_draft

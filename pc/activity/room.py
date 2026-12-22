@@ -293,6 +293,26 @@ class RoomState:
         for tr in self._tracks.values():
             tr.set_frame_h(frame_h)
 
+    def reconfigure(self, cfg: RoomConfig | None = None, posture_cfg: PostureConfig | None = None,
+                    motion_cfg: MotionConfig | None = None) -> None:
+        """New thresholds without forgetting anybody (a config key was changed
+        while running): they apply to every track at once, filters included --
+        ``posture.hold_s`` and ``motion.hold_s`` reach the hysteresis of the people
+        already tracked too (review 2026-12-23: it used to keep the hold they were
+        created with)."""
+        if cfg is not None:
+            self.cfg = cfg
+            self.max_dt_s = cfg.max_dt_s
+        if posture_cfg is not None:
+            self._posture_cfg = posture_cfg
+        if motion_cfg is not None:
+            self._motion_cfg = motion_cfg
+        for tr in self._tracks.values():
+            tr._posture.reconfigure(self._posture_cfg or PostureConfig())
+            tr._motion.reconfigure(self._motion_cfg or MotionConfig())
+            tr._max_dt_s = self.max_dt_s
+            tr._tau = self.cfg.box_tau_s
+
     def reset(self) -> None:
         """Forget everything: B's session changed (design 6)."""
         if not self._clear():
