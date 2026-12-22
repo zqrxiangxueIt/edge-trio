@@ -11,3 +11,11 @@
 | `ssd_stride.py` | NV12 行跨度 300 / 304 / 320 对 SSD 结果的影响；**304 是对的**，这里有可用的 SSD 解码 |
 | `ssd_layout.py` | SSD 输出布局的逐种假设检验 |
 | `hwjpeg.py` | 硬件 JPEG 解码接口的尝试 |
+| `smoke_kps.cpp` | 人体关键点模型走 libdnn C 接口的第一步冒烟（design.md 4.5，2026-12-22）：打印张量属性、对一份 NV12 文件连跑 N 次、打印输出的头几个数值。`b_edge/bpu_server/build.sh` 会把它编到 `b_edge/bpu_server/smoke_kps`；要单独编也可以：`g++ -O2 -std=c++17 -o /tmp/smoke_kps scripts/x3_probe/smoke_kps.cpp -L/usr/lib/hbbpu -ldnn -lpthread -ldl -lrt` |
+| `decode_check.py` | 4.7 的“解码自洽”单独跑一帧：`bpu_server` 进程内解码对 Python 解码。有人且差 ≤ 0.5 px 退出码 0；没检出人就 nothing 比较，退出码 1 |
+| `supervisor_check.py` | `bpu.py` 的进程管理和 `bpu_server` 的协议在板上过一遍（36 项）：拒绝的 INFER 也吃掉 payload、流不错位，畸形的 INFER 行回错并退出 1；拉起、崩了重拉、重拉失败一直重试、`start()` 失败后还能再起、LOAD/INFER 不应答时按超时杀掉、残留进程检查、收尾、桥接进程硬退出时子进程跟着退出。用一个 Python 替身程序模拟不该出问题的子进程 |
+| `vendor_body_kps.py` | 跑厂商的 `mono2d_body_detection` 节点（9 输出模型、厂商的解析器）把自检的每一帧过一遍，录成 `b_edge/selftest_data/vendor_ref.jsonl`，给自检的“解码对厂商”用。自己 source TROS 环境、起 ROS 节点、收尾；25 帧约 4 分钟，占 BPU，不要和 `bpu_server` 同时跑。坑见 `board-notes.md` 1.6 |
+
+2026-12-21 的几个 `.py` 都只读；后四个会在板上起进程（用 BPU），跑完自己收尾。
+
+BPU 自检是 `b_edge/selftest_bpu.py`（不在本目录）：退出码 0 = 它负责的 7 条门槛全评了且全过，1 = 有不过的，3 = 没有不过的，但有评不了的（不算通过），2 = 跑不起来。2026-12-22 在现有素材上是 3：25 张静帧那组 3 条过、4 条评不了，书桌 6 帧那组 2 条过、5 条评不了，原因写在各自的门禁记录 `gates.json` 里（2026-12-22 起写的记录第一项是退出码；之前的两份没有这一项，按“有 NOT RUN 就是 3”读）。`--results <bpu_results.jsonl>` 在 PC 上从录下的结果复算不需要 BPU 的门禁，写成 `gates_offline.json`，退出码永远记 3。

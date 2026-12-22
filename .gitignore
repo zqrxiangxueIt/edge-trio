@@ -28,5 +28,6 @@ Thumbs.db
 /*.pt
 
 # Generated at runtime: room background photos, captures, BPU self-test renders
+# (every output directory of the self-test: selftest_out and any --out selftest_out*)
 data/
-b_edge/selftest_out/
+b_edge/selftest_out*/

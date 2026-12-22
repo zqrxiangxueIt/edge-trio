@@ -1,0 +1,6 @@
+{"cmd":"ping","v":1,"t0":1797864003.4912}
+{"cmd":"status","v":1}
+{"cmd":"set_config","v":1,"arg":{"producer":{"room2":"gpu"},"thumbs":true,"thumb_fps":0.5}}
+{"cmd":"set_a_mode","v":1,"arg":{"mode":"cascade"}}
+{"cmd":"set_rate_limit","v":1,"arg":{"kb_per_s":0.0}}
+{"cmd":"capture","v":1,"arg":{"room":"room2"}}

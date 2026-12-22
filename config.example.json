@@ -1,5 +1,5 @@
 {
-  "_comment": "复制为 config.local.json（该文件不提交）并填入你自己的设备信息；同名大写环境变量优先级更高。地址一律写运行时实际要连的那一侧能访问到的地址。",
+  "_comment": "复制为 config.local.json（该文件不提交）并填入你自己的设备信息；同名大写环境变量优先级更高（嵌套的键拍平后同理：x3_camera.width 对应 X3_CAMERA_WIDTH）。地址一律写运行时实际要连的那一侧能访问到的地址。",
   "_pi": "端侧 A：树莓派（房间 1）",
   "pi_user": "<SSH 用户名>",
   "pi_host": "<树莓派地址>",
@@ -7,11 +7,17 @@
   "pi_dir": "edge_trio",
   "pi_python": "/home/<用户名>/edge_trio/.venv/bin/python",
   "pi_stream": "tcp://<树莓派地址>:5555",
+  "pi_det_model": "models/detect.tflite",
   "_x3": "边缘侧 B：RDK X3（房间 2）",
   "x3_user": "root",
   "x3_host": "<X3 地址>",
   "x3_key": "C:/Users/<你>/.ssh/id_ed25519_rdkx3",
   "x3_dir": "/root/edge_trio",
   "b_records": "tcp://<X3 地址>:5557",
-  "b_control": "tcp://<X3 地址>:5558"
+  "b_control": "tcp://<X3 地址>:5558",
+  "x3_camera": {"node": "/dev/video8", "width": 960, "height": 540, "fps": 30},
+  "x3_models": {
+    "body_kps": "/opt/tros/humble/lib/dnn_benchmark_example/config/X3/multitask_body_kps_960x544.hbm",
+    "ssd": "/opt/hobot/model/x3/basic/ssd_mobilenetv1_300x300_nv12.bin"
+  }
 }
