@@ -9,7 +9,9 @@ driver did not load.  Time is simulated by writing the script's own state files.
 import os
 import shutil
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
@@ -79,26 +81,26 @@ def posix_shell():
 
 
 @pytest.fixture
-def guard(tmp_path):
+def guard():
     sh, tools = posix_shell()
     if sh is None:
         pytest.skip("needs Git's sh to run the script")
 
     class Guard:
-        def __init__(self):
+        def __init__(self, root):
             self.sh = sh
             self.tools = tools
-            self.stubs = tmp_path / "stubs"
+            self.stubs = root / "stubs"
             self.stubs.mkdir()
             for name, text in STUBS.items():
                 f = self.stubs / name
                 f.write_text(text, newline="\n")
                 f.chmod(0o755)
-            self.run_dir, self.state, self.sysnet = tmp_path / "run", tmp_path / "state", tmp_path / "sys" / "class" / "net"
-            self.log, self.trace = tmp_path / "guard.log", tmp_path / "link.log"
+            self.run_dir, self.state, self.sysnet = root / "run", root / "state", root / "sys" / "class" / "net"
+            self.log, self.trace = root / "guard.log", root / "link.log"
             for d in (self.run_dir, self.state, self.sysnet / "wlan0", self.sysnet / "wlxusb"):
                 d.mkdir(parents=True)
-            self.conf = tmp_path / "wifi-guard.conf"
+            self.conf = root / "wifi-guard.conf"
             self.configure()
 
         def configure(self, usb=True):
@@ -159,7 +161,10 @@ def guard(tmp_path):
             f = self.stubs / "rebooted"
             return len(f.read_text().splitlines()) if f.exists() else 0
 
-    return Guard()
+    # tempfile instead of pytest's tmp_path: the default basetemp is not writable on this machine
+    # (the same note is in test_app.py)
+    with tempfile.TemporaryDirectory(prefix="edge3 wifi-guard ") as work:
+        yield Guard(Path(work))
 
 
 def test_healthy_radios_are_left_alone_and_traced(guard):
