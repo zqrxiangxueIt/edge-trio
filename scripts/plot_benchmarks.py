@@ -281,7 +281,7 @@ def fig_detection_posture(ev: dict, out: Path, tr):
             k = pa["kappa"]
             sit_n = sum(rows.get("sitting", {}).values())
             sit_v = 100.0 * rows.get("sitting", {}).get("sitting", 0) / sit_n if sit_n else 0.0
-            ax2.text(i + (2 * j - 1.5) * w, sit_v / 2, f"κ\n{k:.3f}", ha="center", va="center", fontsize=8.5,
+            ax2.text(i + (2 * j - 1.5) * w, sit_v / 2, f"{pa['agree_pct']} %\nκ {k:.3f}", ha="center", va="center", fontsize=8.5,
                      color="white", fontweight="bold")
             floors.append((j, a["flip_self_consistency"]["posture"]["gpu"]["agree_pct"], a["flip_self_consistency"]["posture"]["bpu"]["agree_pct"]))
         for j, g, b in floors:
@@ -294,10 +294,10 @@ def fig_detection_posture(ev: dict, out: Path, tr):
     ax2.set_title(tr("逐帧姿态一致，BPU 对 GPU（深色 0.25，浅色 0.40）", "frame-by-frame posture agreement, BPU vs GPU (dark 0.25, light 0.40)"), fontsize=11)
     ax2.grid(axis="y", alpha=0.3)
     fig.suptitle(tr("三个静帧集：检出与姿态一致率，各带参照自己的噪声底和机会修正系数 κ（desk_walk，2026-12-23 板上自检，PC 上统计）\n"
-                    "姿态一致里的数字是 kps_conf_min（0.25 基线，0.40 现行默认）；κ 是 GPU 对 BPU 标签的 kappa，写在坐的那根柱子里；"
+                    "姿态一致里的数字是 kps_conf_min（0.25 基线，0.40 现行默认）；坐的那根柱子里写的是 GPU 对 BPU 标签的总一致率和它的 κ；"
                     "虚线是 GPU 参照自己左右翻转后的标签一致率，点线是 BPU 自己的",
                     "Three still sets: detection and posture agreement with each side's noise floor and Cohen's kappa\n"
-                    "0.25 / 0.40: kps_conf_min (baseline / current default); kappa of the GPU-vs-BPU labels inside the sitting bar; "
+                    "0.25 / 0.40: kps_conf_min (baseline / current default); inside the sitting bar the overall GPU-vs-BPU label agreement and its kappa; "
                     "dashed: the GPU's own flip agreement, dotted: the BPU's"),
                  fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.93))
@@ -502,7 +502,8 @@ def fig_exp5(ev: dict, out: Path, tr):
     ax.set_xticks(range(len(bars)), [b[0] for b in bars], fontsize=8.5)
     ax.set_ylim(0, 118)
     ax.set_ylabel(tr("检出（%）", "detected (%)"))
-    ax.set_title(tr("同一段录像上检出坐着的人（三米外，背对、侧对）", "finding the seated person on the same clip (3 m away, back or side turned)"), fontsize=10.5)
+    ax.set_title(tr("同一段录像上检出画面里有人（room1 的人在三米外；坐姿和站姿都在分母里）",
+                    "finding a person on the same clip (3 m away; sitting and standing frames both counted)"), fontsize=10.5)
     ax.grid(axis="y", alpha=0.3)
     # ---- what reaches the PC
     ax = axes[1]
@@ -539,16 +540,20 @@ def fig_exp5(ev: dict, out: Path, tr):
     ax.legend(handles=[Patch(color=POSTURE_COLORS[k], label=l) for k, l in (("sitting", tr("坐", "sitting")), ("standing", tr("站", "standing")),
                                                                            ("squat_or_bend", tr("蹲或弯腰", "squat/bend")), ("unknown", tr("未知", "unknown")))],
               fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=4)
-    fig.suptitle(tr("实验 5：去掉 B 的对照——两设备（树莓派直连 PC，GPU）对三设备（树莓派 → X3 → PC，BPU）",
-                    "Experiment 5: the chain without B -- two devices (Pi straight to the PC, GPU) against three (Pi -> X3 -> PC, BPU)"),
-                 fontsize=12)
+    fig.suptitle(tr("实验 5：去掉 B 的对照——两设备（A 的帧直连 PC，GPU；PC 上模拟，没有树莓派）对三设备（A → X3 → PC，BPU；板上回放，A 由 PC 顶替）",
+                    "Experiment 5: the chain without B -- two devices (A's frames straight to the PC, GPU; simulated on the PC, no Raspberry Pi) "
+                    "against three (A -> X3 -> PC, BPU; the board replay, A standing in for the Pi)"),
+                 fontsize=11.5)
     fig.text(0.5, 0.015,
-             tr("口径：GPU 的四根柱子数的是每 5 帧取 1 的静帧（1076 张有人）；“A 发的 960 宽图”是 1280×720 的相机 JPEG 缩到 960 宽、质量 75 再解码，即 B（或两设备里的 PC）收到的那张图；"
-                "0.35 是这个 GPU 引擎自己的下限，再低的分它不给。BPU 那根数的是板上回放里标注有人的那几段内的记录（13.6 帧/秒），两边不是同一种数法。"
+             tr("口径：GPU 的四根柱子数的是每 5 帧取 1 的静帧（标注有人的 1076 张；两根“参照”柱子按这 1076 张算，同一模型在其中 GPU 时间线给了朝向的 1045 张上是 880/1045 = 84.2 %，见 benchmarks.md 第 2 节）；"
+                "“A 发的 960 宽图”是 1280×720 的相机 JPEG 缩到 960 宽、质量 75 再解码，即 B（或两设备里的 PC）收到的那张图；"
+                "0.35 是这个 GPU 引擎自己的下限，再低的分它不给。BPU 那根数的是板上回放里标注有人的那几段内的记录（13.6 帧/秒），两边不是同一种数法，两列的检出率不能相减。"
                 "两设备那半是 PC 上的模拟：没有网络、固定 75 毫秒延迟、每帧都喂（没有空记录节流），对它有利；三设备那半的回放里 A 由 PC 顶替。",
-                "Counting: the four GPU bars are over the stills, every 5th frame (1076 with a person); \"A's 960-wide frames\" are the 1280x720 camera JPEGs "
+                "Counting: the four GPU bars are over the stills, every 5th frame (1076 with a person by the annotation; the two \"reference\" bars use all 1076 -- "
+                "on the 1045 of them the GPU timeline gave a facing for, the same model scores 880/1045 = 84.2 %, benchmarks.md section 2); "
+                "\"A's 960-wide frames\" are the 1280x720 camera JPEGs "
                 "scaled to 960 wide at quality 75 and decoded again -- the picture B (or the two-device PC) receives; 0.35 is the GPU engine's own floor. "
-                "The BPU bar counts the records inside the annotated person rows of the board replay (13.6 frames/s): not the same counting. "
+                "The BPU bar counts the records inside the annotated person rows of the board replay (13.6 frames/s): not the same counting, so the two detection rates are not to be subtracted. "
                 "The two-device half is a simulation on the PC: no network, a fixed 75 ms delay, every frame fed (no empty-record throttle) -- in its favour; "
                 "in the three-device replay A was the PC, not the Pi."),
              ha="center", va="bottom", fontsize=8.5, color="#333333", wrap=True)
