@@ -33,6 +33,12 @@
 # is skipped and does not count as down.  With only CON/GOOD set, this is the
 # single-radio version: one radio, reboot after 7 minutes.
 #
+# Traffic INTO the board: while the USB radio has been healthy for 3 minutes, Tailscale's
+# UDP port (41641) is blocked on wlan0 with iptables/ip6tables, because every sender
+# picks the board's address by itself and would otherwise keep using the built-in radio,
+# which the access point disconnects every ~10 minutes.  The block goes the minute the USB
+# radio is not healthy.  Traffic out of the board follows the default route: no rule.
+#
 # No command may hang: every call to nmcli is cut off after 30 seconds, so one run
 # always gets to the end (the systemd unit allows 300 seconds).
 #
@@ -59,6 +65,21 @@ GW="${GW:-$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')}"
 mkdir -p "$RUN"
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 nmc() { timeout -k 5 30 nmcli "$@"; }       # a wedged NetworkManager must not stall this run
+# Tailscale's UDP port on the built-in radio (see the block further down)
+TS_PORT="${TS_PORT:-41641}"
+TS_RULE="-i wlan0 -p udp --dport $TS_PORT -j DROP"
+# On the board's image the rules live in the legacy iptables tables and the default
+# (nf_tables) binary cannot add to them ("RULE_INSERT failed ... rule in chain INPUT");
+# it then prints a warning about legacy tables, which is how the legacy binary is picked.
+IP4=iptables; IP6=ip6tables
+if [ -x /usr/sbin/iptables-legacy ] && iptables -S INPUT 2>&1 | grep -q "iptables-legacy tables present"; then
+    IP4=/usr/sbin/iptables-legacy
+    [ -x /usr/sbin/ip6tables-legacy ] && IP6=/usr/sbin/ip6tables-legacy
+fi
+ts_blocked() { $IP4 -C INPUT $TS_RULE >/dev/null 2>&1; }
+ts_block()   { $IP4 -I INPUT 1 $TS_RULE >/dev/null 2>&1; $IP6 -I INPUT 1 $TS_RULE >/dev/null 2>&1; }
+ts_unblock() { while $IP4 -C INPUT $TS_RULE >/dev/null 2>&1; do $IP4 -D INPUT $TS_RULE >/dev/null 2>&1; done
+               while $IP6 -C INPUT $TS_RULE >/dev/null 2>&1; do $IP6 -D INPUT $TS_RULE >/dev/null 2>&1; done; }
 # field N of a line of `iw dev <if> link` that starts with the given label
 lf() { printf '%s\n' "$2" | sed -n "s/^[[:space:]]*$1:[[:space:]]*\\(-\\{0,1\\}[0-9.]*\\).*/\\1/p" | head -n 1; }
 iwcfg() { iwconfig "$1" 2>/dev/null | sed -n "s/.*$2[=:]\\([0-9]*\\).*/\\1/p" | tr -d ' '; }
@@ -78,7 +99,7 @@ n_radios=0; n_down7=0   # radios checked this run; of those, the ones unassociat
 guard() {
     IF=$1; CON=$2; GOOD=$3; BAND=$4
     S="$RUN/$IF"; mkdir -p "$S"
-    n_radios=$(( n_radios + 1 ))
+    n_radios=$(( n_radios + 1 )); g_healthy=0      # g_healthy tells the main flow how this radio is
     rd() { cat "$S/$1" 2>/dev/null || echo 0; }
     wr() { echo "$2" > "$S/$1"; }
     pin()   { nmc con modify "$CON" 802-11-wireless.band "$BAND" 802-11-wireless.bssid "$GOOD" connection.autoconnect-retries 0; }
@@ -106,7 +127,7 @@ guard() {
     l="$(loss "$IF")"
     [ -z "$l" ] && l=100
     if [ "$cur" = "$GOOD" ] && [ "$l" -le 10 ]; then
-        wr bad 0; wr demoted 0
+        wr bad 0; wr demoted 0; g_healthy=1
         return 0
     fi
 
@@ -162,12 +183,38 @@ if [ -n "$CON0" ] && [ -n "$GOOD" ]; then
     guard wlan0 "$CON0" "$GOOD" bg
 fi
 # the USB radio, when it exists
+usb_healthy=0
 if [ -n "$IF2" ] && [ -n "$CON2" ] && [ -n "$GOOD2" ] && [ -d "$SYSNET/$IF2" ]; then
     guard "$IF2" "$CON2" "$GOOD2" "${BAND2:-a}"
+    usb_healthy=$g_healthy
 fi
 if [ "$n_radios" -eq 0 ]; then     # nothing configured (or the configuration file was lost): say so once per boot
     [ -f "$RUN/no-config-logged" ] || { log "nothing to guard: configuration incomplete (CON='$CON0' GOOD='$GOOD'); run scripts/x3_setup/install.sh"; touch "$RUN/no-config-logged"; }
     exit 0
+fi
+
+# Traffic INTO the board: every sender picks the board's address by itself (Tailscale tries
+# them all), and as long as the built-in radio is an option the access point's periodic
+# disconnects of it still cut every flow into the board.  So while the USB radio has been
+# healthy for 3 minutes Tailscale's UDP port is blocked on wlan0; the moment the USB radio
+# is not healthy the block goes, and the built-in radio takes over.  The rules do not
+# survive a reboot, which is what we want: the block is re-made only once the USB radio
+# has proved itself again.  (Traffic OUT of the board needs no rule: it follows the
+# default route.)
+if [ -n "$IF2" ] && [ -n "$CON2" ] && [ -n "$CON0" ]; then
+    if [ "$usb_healthy" = 1 ]; then
+        usb_ok=$(( $(cat "$RUN/usb-ok-runs" 2>/dev/null || echo 0) + 1 )); echo "$usb_ok" > "$RUN/usb-ok-runs"
+        if [ "$usb_ok" -ge 3 ] && ! ts_blocked; then
+            ts_block
+            log "USB radio healthy for $usb_ok minutes: blocking Tailscale's port on wlan0 so that traffic into the board comes in over the USB radio"
+        fi
+    else
+        echo 0 > "$RUN/usb-ok-runs"
+        if ts_blocked; then
+            ts_unblock
+            log "USB radio not healthy: Tailscale's port on wlan0 open again"
+        fi
+    fi
 fi
 
 # last resort: every radio that exists has been unassociated for 7 minutes

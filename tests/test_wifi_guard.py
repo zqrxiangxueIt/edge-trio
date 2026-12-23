@@ -45,7 +45,20 @@ echo "$(date +%s)" >> "$STUB/rebooted"
 shift 3
 exec "$@"
 """,
+    # iptables / ip6tables stand-ins (same text under both names): -C checks, -I adds, -D removes;
+    # the rules of each live in $STUB/rules.<name>, every call is logged to $STUB/iptables.log.
+    # -I carries a rule number after the chain ("INPUT 1 -i …") which the stored rule must not keep.
+    "iptables": """#!/bin/sh
+me=$(basename "$0"); cmd=$1; shift; key="$*"; f="$STUB/rules.$me"
+echo "$me $cmd $key" >> "$STUB/iptables.log"; touch "$f"
+case "$cmd" in
+    -C) grep -Fxq -- "$key" "$f" ;;
+    -I) echo "$key" | sed -E 's/^INPUT [0-9]+ /INPUT /' >> "$f" ;;
+    -D) grep -Fxv -- "$key" "$f" > "$f.tmp"; mv "$f.tmp" "$f" ;;
+esac
+""",
 }
+STUBS["ip6tables"] = STUBS["iptables"]
 
 
 @pytest.fixture
@@ -114,6 +127,10 @@ def guard(tmp_path):
             f = self.stubs / "nmcli.log"
             return f.read_text().splitlines() if f.exists() else []
 
+        def firewall(self):                               # the -I / -D calls only (the -C checks are noise)
+            f = self.stubs / "iptables.log"
+            return [c for c in (f.read_text().splitlines() if f.exists() else []) if " -I " in c or " -D " in c]
+
         def log_lines(self):
             return self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -130,7 +147,8 @@ def guard(tmp_path):
 def test_healthy_radios_are_left_alone_and_traced(guard):
     guard.run(3)
     assert guard.calls() == []
-    assert guard.reboots() == 0 and guard.log_lines() == []
+    assert guard.reboots() == 0
+    assert [line for line in guard.log_lines() if "blocking Tailscale's port" not in line] == []   # only the firewall rule's line
     lines = guard.trace_lines()
     assert len(lines) == 6                                   # one line per radio per run
     assert all(f"wlan0 {CELL_24} " in line for line in lines[0::2])
@@ -146,7 +164,8 @@ def test_backup_radio_unassociated_is_reactivated_and_never_reboots_while_usb_is
     assert sum("802-11-wireless.bssid  connection.autoconnect-retries -1" in c for c in guard.calls()) == 1   # unpin on the 4th
     assert guard.reboots() == 0
     assert sum(line.endswith("wlan0 not-associated") for line in guard.trace_lines()) == 8
-    assert "USB" not in " ".join(guard.log_lines()) and not any("usb-wifi" in c for c in guard.calls())
+    assert "wlxusb" not in " ".join(guard.log_lines())                     # nothing done to the USB radio
+    assert not any("usb-wifi" in c for c in guard.calls())
 
 
 def test_usb_radio_unassociated_is_reactivated_and_the_board_stays_on(guard):
@@ -305,6 +324,43 @@ def test_missing_configuration_is_logged_once_and_never_reboots(guard):
     guard.run(3)
     assert not any("con up" in c or "con modify" in c for c in guard.calls()) and guard.reboots() == 0
     assert len(guard.log_lines()) == 1 and "nothing to guard" in guard.log_lines()[0]
+
+
+TS_RULE = "-i wlan0 -p udp --dport 41641 -j DROP"
+
+
+def test_tailscales_port_on_the_built_in_radio_is_blocked_once_usb_proved_itself(guard):
+    guard.run(2)
+    assert guard.firewall() == []                       # not before the USB radio has been healthy for 3 minutes
+    guard.run(3)
+    assert guard.firewall() == [f"iptables -I INPUT 1 {TS_RULE}", f"ip6tables -I INPUT 1 {TS_RULE}"]
+    assert any("blocking Tailscale's port on wlan0" in line for line in guard.log_lines())
+
+
+def test_the_block_is_lifted_the_minute_usb_is_not_healthy_and_made_again_later(guard):
+    guard.run(3)
+    guard.unlink("wlxusb")
+    guard.run(1)
+    assert guard.firewall()[2:] == [f"iptables -D INPUT {TS_RULE}", f"ip6tables -D INPUT {TS_RULE}"]
+    assert any("open again" in line for line in guard.log_lines())
+    guard.run(2)                                        # still down: nothing repeated
+    assert len(guard.firewall()) == 4
+    guard.link("wlxusb", CELL_5)
+    guard.run(3)                                        # healthy again for 3 minutes
+    assert guard.firewall()[4:] == [f"iptables -I INPUT 1 {TS_RULE}", f"ip6tables -I INPUT 1 {TS_RULE}"]
+
+
+def test_lossy_usb_radio_lifts_the_block_too(guard):
+    guard.run(3)
+    guard.loss("wlxusb", 60)                            # associated, but not healthy
+    guard.run(1)
+    assert guard.firewall()[2:] == [f"iptables -D INPUT {TS_RULE}", f"ip6tables -D INPUT {TS_RULE}"]
+
+
+def test_single_radio_mode_never_touches_the_firewall(guard):
+    guard.configure(usb=False)
+    guard.run(4)
+    assert guard.firewall() == []
 
 
 def test_recovered_radio_resets_its_lossy_count(guard):

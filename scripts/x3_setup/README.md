@@ -27,7 +27,7 @@ bash scripts/x3_setup/install.sh --usb-wifi
 | `/usr/local/sbin/boot_time_sync.py`、`wait_sane_clock.py`，`boot-time-sync.service` | 网络通了之后做一次 SNTP，把时钟一次拨准；拨不准每 3 秒重试，约两分钟。实测上电后第 17 秒时钟拨准 |
 | `tailscaled.service.d/10-wait-for-clock.conf` | tailscaled 排在对时之后启动，启动前先等时钟合理 |
 | `/etc/ntp.conf` 里追加的两个 server | 阿里云、腾讯。原文件备份为 `ntp.conf.bak-x3setup` |
-| `/usr/local/sbin/wifi-guard.sh`，`wifi-guard.service`、`wifi-guard.timer` | 每分钟检查一次每块网卡（ping 绑定到各自的接口）：不在自己该在的小区上，或者丢包超过 10%，就重新关联；在小区上但丢包，第 5、10 分钟各原地重连一次，之后最多每 10 分钟一次；没关联上就重新激活，四分钟撤掉固定，之后每 15 分钟再试；**所有**网卡都没关联满七分钟才重启兜底（六小时内最多两次）。每次调用 nmcli 限时 30 秒，NetworkManager 卡死也不会拖住一轮检查 |
+| `/usr/local/sbin/wifi-guard.sh`，`wifi-guard.service`、`wifi-guard.timer` | 每分钟检查一次每块网卡（ping 绑定到各自的接口）：不在自己该在的小区上，或者丢包超过 10%，就重新关联；在小区上但丢包，第 5、10 分钟各原地重连一次，之后最多每 10 分钟一次；没关联上就重新激活，四分钟撤掉固定，之后每 15 分钟再试；**所有**网卡都没关联满七分钟才重启兜底（六小时内最多两次）；USB 网卡健康期间用防火墙规则让发进板子的流量不走板载网卡（见下）。每次调用 nmcli 限时 30 秒，NetworkManager 卡死也不会拖住一轮检查 |
 | `/etc/default/wifi-guard` | 板载网卡：`CON`（连接名）、`GOOD`（优先小区的 BSSID）；`GW`（网关）。带 `--usb-wifi` 时还有 `IF2`、`CON2`、`GOOD2`、`BAND2`（USB 网卡的接口、连接名、小区、频段） |
 | 带 `--usb-wifi`：NetworkManager 连接 `usb-wifi` | 和板载网卡同一个 SSID 和密码（在板上从现有配置里复制，不经过 PC），钉在 USB 网卡看到的最强的小区（一般是 5 GHz），开机自动连接，路由度量 50；板载那个改成 600 |
 
@@ -44,9 +44,10 @@ bash scripts/x3_setup/install.sh --usb-wifi
 - 某块网卡掉线后 NetworkManager 自己没连回来，看门狗一分钟后重新激活它的配置。
 - USB 网卡“关联着但不通”：第 5、10 分钟各原地重连一次；第 15 分钟仍然不通，就把它的路由度量改成 700，让板载网卡接管。之后它仍会每 10 分钟被重连一次（也许哪次就好了），但不会自动变回主网卡；要恢复，再运行一次 `install.sh --usb-wifi`。
 - 两块网卡都没关联满七分钟才重启。只有一块不通时不会重启。
+- **发进板子的流量**（树莓派的视频流、PC 发给 X3 的命令）：每台发送设备的 Tailscale 自己挑板子的地址，板子管不着。只要板载网卡的地址还能用，有的设备就会选它，于是每 10 分钟一次的被踢照样切断这些流量。所以 USB 网卡连续 3 分钟健康之后，看门狗用防火墙规则挡掉板载网卡上的 Tailscale 端口（UDP 41641，IPv4 和 IPv6 各一条），发送方探测那个地址不通，就改用 USB 网卡的地址；USB 网卡一不健康，规则立刻撤掉。规则不跨重启保存：开机后等 USB 网卡重新健康 3 分钟再建。这块板子的规则在旧式 iptables 表里，默认的 `iptables` 插不进去（报 `RULE_INSERT failed`），脚本发现这种提示就改用 `iptables-legacy`。
 - 看门狗记住了网关地址。换了路由器或改了网段之后，重新运行 `install.sh`。
 
-临时改用板载网卡跑流量：`nmcli con modify usb-wifi ipv4.route-metric 700 ipv6.route-metric 700`（改回 50 即恢复）。
+临时改用板载网卡跑流量：先停看门狗（`systemctl stop wifi-guard.timer`，否则它会重建那条规则），再删规则（`iptables-legacy -D INPUT -i wlan0 -p udp --dport 41641 -j DROP`，IPv6 用 `ip6tables-legacy`），最后 `nmcli con modify usb-wifi ipv4.route-metric 700 ipv6.route-metric 700`。恢复：再运行一次 `install.sh --usb-wifi`。
 
 ## USB 网卡的驱动（一次性的）
 
