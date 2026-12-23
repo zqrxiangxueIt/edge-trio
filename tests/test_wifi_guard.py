@@ -61,15 +61,33 @@ esac
 STUBS["ip6tables"] = STUBS["iptables"]
 
 
+def posix_shell():
+    """Git's sh and the directory of its tools (sed, awk, ...), or (None, None).
+    By name, `sh` resolves to the WSL shim in System32 on this machine, which cannot see the
+    project's paths; and a plain Windows PATH has none of the tools the script calls."""
+    sh = shutil.which("sh")
+    tools = None
+    git = shutil.which("git")
+    if git:
+        usr_bin = os.path.join(os.path.dirname(os.path.dirname(git)), "usr", "bin")
+        candidate = os.path.join(usr_bin, "sh.exe")
+        if os.path.exists(candidate):
+            sh, tools = candidate, usr_bin
+    if sh is None or ("\\system32\\" in sh.lower()) or not os.path.exists(sh):
+        return None, None
+    return sh, tools
+
+
 @pytest.fixture
 def guard(tmp_path):
-    sh = shutil.which("sh")
+    sh, tools = posix_shell()
     if sh is None:
-        pytest.skip("needs sh to run the script")
+        pytest.skip("needs Git's sh to run the script")
 
     class Guard:
         def __init__(self):
             self.sh = sh
+            self.tools = tools
             self.stubs = tmp_path / "stubs"
             self.stubs.mkdir()
             for name, text in STUBS.items():
@@ -115,7 +133,7 @@ def guard(tmp_path):
 
         def run(self, times=1):
             env = dict(os.environ)
-            env["PATH"] = str(self.stubs) + os.pathsep + env["PATH"]
+            env["PATH"] = os.pathsep.join([str(self.stubs)] + ([self.tools] if self.tools else []) + [env["PATH"]])
             env.update(STUB=str(self.stubs), WIFI_GUARD_CONF=str(self.conf), WIFI_GUARD_RUN=str(self.run_dir),
                        WIFI_GUARD_LOG=str(self.log), WIFI_GUARD_TRACE=str(self.trace),
                        WIFI_GUARD_STATE=str(self.state), SYSNET=str(self.sysnet))
