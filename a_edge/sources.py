@@ -30,34 +30,80 @@ class VideoFileSource(Source):
 
     Set realtime=False to drain the file as fast as possible (useful for
     offline benchmarking of the A-side preprocessing only).
+
+    ``fps`` overrides the frame rate the file's metadata reports, and ``stamps``
+    (the capture time of every frame, any clock -- a clip's ``.ts``, see
+    ``read_capture_stamps``) replaces the fixed rate by the recorded one:
+    frame n is handed out ``(stamps[n] - stamps[0])`` seconds after frame 0.
+    Both exist because OpenCV reports 25 fps for a raw ``.mjpg`` that the
+    camera wrote at 30 (design.md 7): replayed at the metadata rate the clip
+    is stretched by 1.2 and every duration measured downstream with it.
     """
 
-    def __init__(self, path: str | Path, realtime: bool = True) -> None:
+    def __init__(self, path: str | Path, realtime: bool = True, fps: float | None = None,
+                 stamps=None) -> None:
         self.cap = cv2.VideoCapture(str(path))
         if not self.cap.isOpened():
             raise FileNotFoundError(f"cannot open video {path}")
-        self._fps = self.cap.get(cv2.CAP_PROP_FPS) or 25.0
+        self._file_fps = self.cap.get(cv2.CAP_PROP_FPS) or 25.0
+        self.fps_override = float(fps) if fps else None
+        self._last_step = None
+        self.stamps = [float(s) for s in stamps] if stamps is not None else None
+        if self.stamps is not None:
+            if len(self.stamps) < 2:
+                raise ValueError("stamps needs the capture time of at least two frames")
+            steps = [b - a for a, b in zip(self.stamps, self.stamps[1:])]
+            if min(steps) <= 0.0:
+                raise ValueError("stamps must increase with the frame number")
+            self._last_step = steps[-1]
         self.realtime = realtime
-        self._next_t = 0.0
+        self._t0 = None               # monotonic time at which frame 0 went out
+        self._next_t = 0.0             # fixed rate: the scheduled time of the next frame
         self._n = 0
 
     @property
     def fps(self) -> float:
-        return self._fps
+        """The pace of a real-time replay: the override, else the metadata rate."""
+        return self.fps_override or self._file_fps
+
+    @property
+    def metadata_fps(self) -> float:
+        """What the file's metadata says (what OpenCV makes of it)."""
+        return self._file_fps
+
+    def due_in(self, n: int) -> float | None:
+        """Seconds after frame 0 at which frame ``n`` is due (None at a fixed
+        rate).  Past the last stamp the frames keep the last recorded step."""
+        if self.stamps is None:
+            return None
+        last = len(self.stamps) - 1
+        if n <= last:
+            return self.stamps[n] - self.stamps[0]
+        return self.stamps[last] - self.stamps[0] + (n - last) * self._last_step
 
     def read(self):
         if self.realtime:
             now = time.monotonic()
-            if self._next_t == 0.0:
-                self._next_t = now
-            elif now < self._next_t:
-                time.sleep(self._next_t - now)
-            elif now > self._next_t + 1.0 / self._fps:
-                # stalled behind schedule (GC, overload): a real camera would
-                # jump to "now", not fast-forward through the backlog --
-                # re-anchor so we never burst (S2)
-                self._next_t = now
-            self._next_t += 1.0 / self._fps
+            rel = self.due_in(self._n)
+            if self._t0 is None:
+                # frame 0 goes out at once; a real camera would not wait either
+                self._t0 = now
+                self._next_t = now + 1.0 / self.fps
+            elif rel is not None:
+                due = self._t0 + rel
+                if now < due:
+                    time.sleep(due - now)
+                elif now > due + 1.0 / self.fps:
+                    # stalled behind schedule (GC, overload): a real camera would
+                    # jump to "now", not fast-forward through the backlog --
+                    # re-anchor so we never burst (S2)
+                    self._t0 = now - rel
+            else:
+                if now < self._next_t:
+                    time.sleep(self._next_t - now)
+                elif now > self._next_t + 1.0 / self.fps:
+                    self._next_t = now                  # the same re-anchor, at a fixed rate
+                self._next_t += 1.0 / self.fps
         ok, frame = self.cap.read()
         if not ok:
             return None
@@ -66,6 +112,21 @@ class VideoFileSource(Source):
 
     def close(self) -> None:
         self.cap.release()
+
+
+def read_capture_stamps(path: str | Path) -> list[float]:
+    """The capture timestamps of a clip's ``.ts`` (scripts/record_clip.sh): a
+    ``# mono_offset <wall - monotonic>`` header, then one CLOCK_MONOTONIC
+    capture time per frame.  Only their differences matter to the pacing."""
+    stamps = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                stamps.append(float(line))
+    if len(stamps) < 2:
+        raise ValueError(f"{path}: {len(stamps)} capture timestamps, need at least two")
+    return stamps
 
 
 class CameraSource(Source):

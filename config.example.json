@@ -15,6 +15,8 @@
   "x3_dir": "/root/edge_trio",
   "b_records": "tcp://<X3 地址>:5557",
   "b_control": "tcp://<X3 地址>:5558",
+  "_pc_replay": "回放录像时由 PC 顶替端侧 A（scripts/replay_e2e.py）：PC 上 a_edge.edge_main --bind 的地址，X3 的桥接程序 --pi-stream 指向它。不回放可以不填",
+  "pc_stream": "tcp://<PC 地址>:5555",
   "x3_camera": {"node": "/dev/video8", "width": 960, "height": 540, "fps": 30},
   "x3_models": {
     "body_kps": "/opt/tros/humble/lib/dnn_benchmark_example/config/X3/multitask_body_kps_960x544.hbm",

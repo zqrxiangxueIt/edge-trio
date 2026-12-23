@@ -715,8 +715,9 @@ def parse_args(argv=None):
                     help="start A with --sample-every N for this run (every Nth camera frame; the experiment of "
                          "design.md 0: A at 15 fps instead of 30; not with --web)")
     ap.add_argument("--throttle-tol", type=float, default=None, metavar="SECONDS",
-                    help="start B with --throttle-tol SECONDS for this run (design.md 4.1 tolerance, default 0.002; "
-                         "board-notes.md 1.7: 0.007 takes every second frame of a 30 fps source; not with --web)")
+                    help="start B with --throttle-tol SECONDS for this run (design.md 4.1 tolerance, default 0.007; "
+                         "board-notes.md 1.7: 0.002, the value until 2026-12-23, took every third frame of a "
+                         "30 fps source; not with --web)")
     ap.add_argument("--records", default=None, help="B's records endpoint (default: config b_records)")
     ap.add_argument("--save", default=None, help="also write the records as a recording (scripts/record_obs.py format)")
     ap.add_argument("--db", default=None, help="history DB for the run (default: a temporary one)")

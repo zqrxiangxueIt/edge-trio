@@ -901,8 +901,16 @@ def main(argv=None) -> int:
                     back_view_overlays.append(name)
 
             for k_, r_ in ((key, res), (key + FLIP_SUFFIX, res_f)):
+                # the stage times of the original frame (the latency table below only goes to the
+                # terminal): dec = cv2.imread, conv = to_nv12, pipe = the round trip to bpu_server
+                # including the inference, server = the inference as bpu_server reports it, post
+                timing = None
+                if k_ == key:
+                    timing = {name + "_ms": round(float(lst[-1]), 2) for name, lst in
+                              (("dec", t_dec), ("conv", t_conv), ("pipe", t_pipe), ("server", t_srv), ("post", t_post))}
                 results.append({"key": k_, "file": e["file"], "w": r_["w"], "h": r_["h"], "scale": r_["scale"],
                                 "pad": r_["pad"], "view": e.get("view"), "posture": e.get("posture"),
+                                "timing": timing,
                                 "persons": [{"box": [round(v, 2) for v in p["box"]], "score": round(p["score"], 4),
                                              "nvis": p["nvis"],
                                              "kps19": [[round(float(v), 2) for v in q] for q in p["kps19"]]}

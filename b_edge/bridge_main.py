@@ -17,8 +17,9 @@ Each room has one slot that holds only the newest frame (``LatestSlot``): a
 worker takes the latest frame after finishing the one before it, nothing
 queues, and a frame that is overwritten before it is taken is counted in
 ``dropped``.  On top of that a worker throttles itself to ``target_fps`` on the
-capture time: a frame captured less than ``1 / target_fps`` (minus 2 ms) after
-the last one it processed is skipped and not counted (design.md 4.1).
+capture time: a frame captured less than ``1 / target_fps`` (minus
+``THROTTLE_TOL_S``, 7 ms) after the last one it processed is skipped and not
+counted (design.md 4.1).
 
 What a worker measures for ``b_ms`` (design.md 3.2): ``dec`` the JPEG decode,
 ``pipe`` the NV12 conversion plus the round trip to bpu_server minus the
@@ -79,7 +80,10 @@ log = logging.getLogger("bridge")
 ROOM1, ROOM2 = P.ROOMS
 CORE_OF = {ROOM1: 0, ROOM2: 1}                 # design.md 4.1: room1 on core 0, room2 on core 1
 
-THROTTLE_TOL_S = 0.002          # design.md 4.1: 2 ms of tolerance on 1 / target_fps
+THROTTLE_TOL_S = 0.007          # design.md 4.1: tolerance on 1 / target_fps.  Was the design's 2 ms until
+                                # 2026-12-23: with A's 32 / 32 / 36 ms capture beat a 2 ms tolerance takes
+                                # every third frame of the 30 fps source (10 fps); 7 ms takes every second
+                                # (15.00 fps in both rooms, board-notes.md 1.7 and 1.8)
 EMPTY_FPS = 1.0                 # design.md 3.2, provisional
 OFFLINE_S = 3.0                 # design.md 3.2, provisional: no frame for this long = "no frame"
 STAT_WINDOW_S = 10.0            # design.md 3.4 stat_window_s, provisional
@@ -186,15 +190,16 @@ class LatestSlot:
 def due(last_tc: Optional[float], tc: float, target_fps: float, tol_s: float = THROTTLE_TOL_S) -> bool:
     """Whether a frame captured at ``tc`` is processed after the last processed
     frame was captured at ``last_tc``: only when it is at least ``1 /
-    target_fps`` later, minus ``tol_s`` (design.md 4.1 says 2 ms).  The capture
+    target_fps`` later, minus ``tol_s`` (design.md 4.1: 7 ms).  The capture
     clock running backwards (A's clock stepped) resets the cadence.
 
-    Measured 2026-12-22 (docs/board-notes.md 1.5): with the 2 ms and a source
-    at exactly twice the target rate, the second frame lands 64.x ms after the
-    last processed one (A's capture stamps run in a 32 / 32 / 36 ms beat) and
-    is skipped, so the worker takes every third frame: 10 fps instead of 15.
-    ``--throttle-tol`` widens the tolerance (7 ms gave 15 fps) until the
-    design's number is revised."""
+    Measured 2026-12-22 (docs/board-notes.md 1.7): with the 2 ms the design
+    first wrote and a source at exactly twice the target rate, the second
+    frame lands 64.x ms after the last processed one (A's capture stamps run
+    in a 32 / 32 / 36 ms beat) and is skipped, so the worker takes every third
+    frame: 10 fps instead of 15.  7 ms takes every second frame (15.00 fps in
+    both rooms) and is the default since 2026-12-23; ``--throttle-tol`` still
+    overrides it (``tests/test_b_edge_bridge.py`` replays both numbers)."""
     if last_tc is None or target_fps <= 0 or tc < last_tc:
         return True
     return (tc - last_tc) >= (1.0 / target_fps - tol_s)
@@ -1280,8 +1285,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--thumbs", action="store_true", help="send thumbnails from the start")
     ap.add_argument("--empty-fps", type=float, default=EMPTY_FPS)
     ap.add_argument("--throttle-tol", type=float, default=THROTTLE_TOL_S, metavar="SECONDS",
-                    help="tolerance of the target_fps throttle on the capture time (design.md 4.1: 0.002). "
-                         "0.007 took every second frame of a 30 fps source where 0.002 took every third")
+                    help="tolerance of the target_fps throttle on the capture time in seconds (design.md 4.1: "
+                         "0.007; 0.002, the value until 2026-12-23, took every third frame of a 30 fps source "
+                         "where 0.007 takes every second)")
     ap.add_argument("--duration", type=float, default=0.0, help="stop after N seconds (0 = until a signal)")
     ap.add_argument("--log-level", default="INFO")
     return ap

@@ -5,6 +5,12 @@ The subscriber is device B (the RDK X3, see b_edge/), never the PC.
     # loopback on the PC, for testing: the X3-side bridge subscribes on :5555
     python -m a_edge.edge_main --bind tcp://127.0.0.1:5555 --video videos/curl_a.mp4
 
+    # a recorded clip (design.md 7): paced by the capture timestamps in the .ts next to it
+    # (OpenCV would replay a raw .mjpg at its reported 25 fps, stretched 1.2x); --no-ts or
+    # --fps to pace it otherwise
+    python -m a_edge.edge_main --source file --video data/clips/room1/desk_walk.mjpg --mode raw \
+        --bind tcp://0.0.0.0:5555
+
     # on the Pi (deployed by scripts/deploy_pi.sh): B connects to tcp://<pi>:5555
     .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera --mode cascade
 
@@ -29,7 +35,7 @@ from common.protocol import VALID_MODES, FrameHeader, encode_frame
 from a_edge.cascade import parse_zone
 from a_edge.preprocess import (CascadePreprocessor, EventPreprocessor,
                              PrivacyPreprocessor, RawPreprocessor)
-from a_edge.sources import CameraSource, VideoFileSource
+from a_edge.sources import CameraSource, VideoFileSource, read_capture_stamps
 
 
 class FrameGrabber(threading.Thread):
@@ -112,10 +118,33 @@ def build_preprocessor(args):
     raise ValueError(f"mode {args.mode!r} not implemented")
 
 
+def ts_path_for(args) -> Path | None:
+    """``--ts PATH`` as given; ``--ts auto`` (the default): ``<video>.ts`` or
+    ``<video stem>.ts`` next to the video, whichever exists; None for a camera
+    or with ``--no-ts``."""
+    if args.source != "file" or args.ts is None:
+        return None
+    if args.ts != "auto":
+        return Path(args.ts)
+    video = Path(args.video)
+    for cand in (video.with_suffix(".ts"), video.with_name(video.name + ".ts")):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def build_source(args):
     if args.source == "file":
-        return VideoFileSource(args.video, realtime=True)
-    return CameraSource(args.camera, args.width, args.height, args.fps)
+        ts = ts_path_for(args)
+        if ts is not None and not ts.is_file():
+            raise FileNotFoundError(f"--ts {ts}: no such file")
+        src = VideoFileSource(args.video, realtime=True, fps=args.fps,
+                              stamps=read_capture_stamps(ts) if ts is not None else None)
+        how = (f"paced by the capture timestamps in {ts}" if src.stamps is not None
+               else f"paced at {src.fps:g} fps" + (" (the file's metadata)" if args.fps is None else " (--fps)"))
+        print(f"[edge] file source {args.video}: {how}; the metadata says {src.metadata_fps:g} fps", flush=True)
+        return src
+    return CameraSource(args.camera, args.width, args.height, args.fps or 30)
 
 
 def zone_argument(text: str) -> list[int]:
@@ -135,7 +164,16 @@ def build_arg_parser():
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
-    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--fps", type=float, default=None,
+                    help="source frame rate. Camera: what to request (default 30). File: the replay pace instead "
+                         "of the file's metadata -- OpenCV reports 25 fps for a raw .mjpg the camera wrote at 30 "
+                         "(design.md 7); not used when a .ts sets the pace")
+    ap.add_argument("--ts", default="auto", metavar="PATH",
+                    help="file source: pace the replay by the capture timestamps of a clip's .ts (the kernel's, "
+                         "more exact than any frame rate). 'auto' (default): <video>.ts next to the video if "
+                         "there is one")
+    ap.add_argument("--no-ts", dest="ts", action="store_const", const=None,
+                    help="file source: never look for a .ts; the file's rate or --fps sets the pace")
     ap.add_argument("--bind", default="tcp://0.0.0.0:5555")
     ap.add_argument("--sample-every", type=int, default=1)
     ap.add_argument("--max-width", type=int, default=960)
@@ -172,7 +210,11 @@ def main() -> None:
         print(f"[edge] note: --zone only applies to cascade mode, ignored in {args.mode}", flush=True)
 
     pre = build_preprocessor(args)
-    grabber = FrameGrabber(lambda: build_source(args), args.loop)
+    try:
+        grabber = FrameGrabber(lambda: build_source(args), args.loop)
+    except (OSError, ValueError, RuntimeError) as e:      # no such video or .ts, camera busy: say it, no traceback
+        print(f"[edge] cannot start: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
     grabber.start()
     last_count = 0
 

@@ -79,8 +79,10 @@ def test_throttle_is_one_frame_per_target_interval_minus_tolerance():
     assert B.due(None, 0.0, 15.0)                    # the first frame always
     assert not B.due(0.0, step, 15.0)                # 33 ms after: too soon for 15 fps
     assert B.due(0.0, 2 * step, 15.0)                # 67 ms: due
-    assert not B.due(0.0, 0.0640, 15.0)              # 64.0 ms < 66.7 - 2
-    assert B.due(0.0, 0.0648, 15.0)                  # 64.8 ms >= 64.7: the 2 ms tolerance
+    assert not B.due(0.0, 0.0640, 15.0, 0.002)       # 64.0 ms < 66.7 - 2
+    assert B.due(0.0, 0.0648, 15.0, 0.002)           # 64.8 ms >= 64.7: the 2 ms the design wrote until 2026-12-23
+    assert not B.due(0.0, 0.0590, 15.0)              # 59.0 ms < 66.7 - 7
+    assert B.due(0.0, 0.0640, 15.0)                  # 64.0 ms >= 59.7: the default 7 ms (design.md 4.1)
     assert B.due(5.0, 1.0, 15.0)                     # the capture clock went backwards: process
     assert B.due(0.0, 0.001, 0.0)                    # no throttle
 
@@ -97,19 +99,22 @@ def emulate_throttle(stamps, target_fps, tol):
 
 def test_throttle_with_the_measured_capture_beat():
     """A's capture stamps at 30 fps run in a 32 / 32 / 36 ms beat (measured
-    2026-12-22, board-notes.md 1.5).  With the design's 2 ms the second frame
-    comes 64 ms after the last processed one and is skipped: every third frame
-    is taken (10 fps).  A 7 ms tolerance takes every second frame (15 fps)."""
+    2026-12-22, board-notes.md 1.7).  With the 2 ms the design first wrote the
+    second frame comes 64 ms after the last processed one and is skipped: every
+    third frame is taken (10 fps, what the bridge measured on the board).  A
+    7 ms tolerance takes every second frame (15 fps, also measured) and is the
+    default since 2026-12-23."""
     beat = (0.032, 0.032, 0.036)
     stamps, t = [], 0.0
     for k in range(3000):
         stamps.append(t)
         t += beat[k % 3]
+    old = emulate_throttle(stamps, 15.0, 0.002)
     default = emulate_throttle(stamps, 15.0, B.THROTTLE_TOL_S)
-    wide = emulate_throttle(stamps, 15.0, 0.007)
     rate = lambda kept: (len(kept) - 1) / (kept[-1] - kept[0])   # noqa: E731
-    assert rate(default) == pytest.approx(10.0, abs=0.1)
-    assert rate(wide) == pytest.approx(15.0, abs=0.1)
+    assert rate(old) == pytest.approx(10.0, abs=0.1)
+    assert B.THROTTLE_TOL_S == 0.007                 # design.md 4.1 as revised on 2026-12-23
+    assert rate(default) == pytest.approx(15.0, abs=0.1)
     assert rate(emulate_throttle([i / 30.0 for i in range(3000)], 15.0, B.THROTTLE_TOL_S)) == pytest.approx(15.0, abs=0.1)
 
 
@@ -1327,7 +1332,7 @@ def test_control_endpoint_and_camera_settings(monkeypatch):
                                          "--thumbs"]))
     assert cfg.target_fps == {"room1": 10.0, "room2": 10.0} and cfg.kps_conf_min == 0.3
     assert cfg.max_persons == 3 and cfg.thumbs is True
-    assert B.parse_args([]).throttle_tol == 0.002 and B.parse_args(["--throttle-tol", "0.007"]).throttle_tol == 0.007
+    assert B.parse_args([]).throttle_tol == 0.007 and B.parse_args(["--throttle-tol", "0.002"]).throttle_tol == 0.002
     with pytest.raises(P.ProtocolError):
         B.initial_config(B.parse_args(["--target-fps", "0"]))     # the same checks as set_config
 
