@@ -8,4 +8,6 @@ uvicorn[standard]>=0.30
 pytest>=8.0
 # 只给测试用：starlette 的 TestClient 靠它（tests/test_app.py），装完 pytest 再装
 httpx2>=2.0
+# 只给 scripts/plot_benchmarks.py 画 docs/figures/ 的图用，运行系统和跑测试都不需要它
+matplotlib>=3.9
 onnxruntime-directml>=1.20

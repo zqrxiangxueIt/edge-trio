@@ -41,7 +41,14 @@ Assumptions -- not validated on real keypoints; M2 tunes them
 * In-place activity (cooking, washing up, exercising) moves some limb at least
   0.3 torso lengths per second; typing and reading stay below it and so count
   as still.  Not measured: that clip has no still person (limb travel 0.34 vs
-  0.39 torso/s in its still- and vigorous-labelled stretches).
+  0.39 torso/s in its still- and vigorous-labelled stretches).  Measured once on
+  real BPU keypoints (2026-12-23, the desk_walk replay, research-PC端 建议 4): on
+  the room's keypoint smoothing a seated person who does not move came out
+  "vigorous" in 15-28 % of the records -- elbows and ankles jitter, and the
+  1 s bounding box of their travel is open to it -- which is why the motion
+  classifier reads its own heavier smoothing (``MotionConfig.kps_min_cutoff``).
+  Whether 0.3 then tells light activity from rest is not measured: the clip has
+  typing and reaching in it but no hand label, only "still" and "active".
 * Running means at least 3.5 torso lengths of hip travel per second (~1.6 m/s).
 * The window needs ``min_span_s`` of samples before anything is said; a
   silence longer than ``max_gap_s`` (= ``clock.max_dt_s``) says nothing about
@@ -83,15 +90,33 @@ class MotionConfig:
     min_span_s: float = 0.25     # a quarter of a window before anything is said
     walk_speed: float = 1.0      # hip travel from here on: walking
     run_speed: float = 3.5       # hip travel from here on: vigorous
-    active_speed: float = 0.3    # limb travel from here on: vigorous (in-place activity)
+    active_speed: float = 0.3    # limb travel from here on: vigorous (in-place activity).  Kept at 0.3 on
+                                  # 2026-12-23 (the plan proposed 0.6): see kps_min_cutoff below
     n_top: int = 2               # limbs whose speeds are averaged (one limb alone may teleport)
     hold_s: float = 0.5          # hysteresis window on the label (half the posture's)
     max_gap_s: float = DEFAULT_MAX_DT_S   # a silence longer than this restarts the window
     min_torso_px: float = 20.0   # below this the normalisation is jitter: unknown
+    kps_min_cutoff: float = 0.5  # the motion classifier reads its OWN One-Euro smoothing of the raw
+    kps_beta: float = 0.0        # keypoints (room.py runs it), heavier than the room's 1.5 / 0 that
+                                  # feeds the posture.  Why (2026-12-23, desk_walk replay, BPU keypoints,
+                                  # research-PC端 建议 4 and the grid re-measured with room.kps_beta 0):
+                                  # a seated person who does not move came out "vigorous" because elbows
+                                  # and ankles jitter, and the 1 s bounding box of their travel is open to
+                                  # it.  Options on the same records -- "vigorous" in the still sit
+                                  # 160-228 s / share not still while standing active 94-125 s / "walking"
+                                  # while walking in 155.5-159.5 s: room smoothing, active_speed 0.3:
+                                  # 15.0 / 59.8 / 51.8 %; 0.5: 3.8 / 41.9; 0.6: 2.2 / 24.8; 0.8: 0.1 / 1.9;
+                                  # own smoothing 0.5 / 0 with 0.3: 6.4 / 55.7 / 45.8 %.  Raising the
+                                  # threshold buys a quiet sit by halving what standing activity is
+                                  # recognised; the heavier smoothing keeps both, for 6 points of the
+                                  # walking share (its lag).  One clip, one person, no real vigorous
+                                  # activity in it: every number here is from that clip.
 
     def __post_init__(self) -> None:
         if self.window_s <= 0 or self.min_span_s <= 0 or self.n_top < 1:
             raise ValueError("window_s, min_span_s and n_top must be > 0")
+        if self.kps_min_cutoff <= 0 or self.kps_beta < 0:
+            raise ValueError("kps_min_cutoff must be > 0 and kps_beta must be >= 0")
 
 
 def motion_keys(cfg: MotionConfig | None = None, prefix: str = CONFIG_PREFIX) -> dict:
@@ -145,7 +170,9 @@ class MotionClassifier:
     """Per-person motion with second-based hysteresis; see the module docstring.
 
     ``update(kps, t)`` takes keypoints in pixels and t in seconds on any
-    consistent clock, smoothed or raw (RoomState passes the smoothed ones).
+    consistent clock, smoothed or raw (RoomState passes its own One-Euro
+    smoothing of the raw keypoints, ``MotionConfig.kps_min_cutoff`` /
+    ``kps_beta``; the posture reads a lighter one).
     Pass the person's posture label to force ``unknown`` whenever it is
     unknown (design 5.2); without it the same torso rule is applied here.
     """
@@ -183,8 +210,10 @@ class MotionClassifier:
         self._limbs = [None] * len(LIMBS)       # None = limb not visible: its window restarts on return
 
     def update(self, kps, t: float, dt: float | None = None,
-               posture: str | None = None) -> MotionResult:
-        """Feed the frame observed at time `t`; returns the confirmed label."""
+               posture: str | None = None, held: bool = False) -> MotionResult:
+        """Feed the frame observed at time `t`; returns the confirmed label.
+        ``held`` True: the first sighting after a missed-detection hold, so the
+        interval belongs to the confirmed label (filters.LabelHysteresis)."""
         arr = as_keypoints(kps)
         t = float(t)
         if not np.isfinite(t):
@@ -242,7 +271,7 @@ class MotionClassifier:
 
         self.raw = raw
         self.hip_speed, self.limb_speed = hip_speed, limb_speed
-        self.label = self._hy.update(raw, dt)
+        self.label = self._hy.update(raw, dt, held=held)
         if raw == self.label:
             self.confidence = conf
         return MotionResult(self.label, self.confidence, self.raw, hip_speed, limb_speed)

@@ -9,10 +9,19 @@ docs/design.md 3.2 and 5.1.  Occupancy:
     empty     nobody seen for person_lost_s or more: the only real "nobody"
     unknown   no record for more than offline_s: "no signal", never "nobody"
 
-A person track lives for person_lost_s after its last sighting, so B's
-tracker (same max_age_s) hands back the same id during a hold.  Per person
-the room keeps smoothed keypoints (KeypointSmoother), a low-passed box,
-posture, motion and location, keyed by tracker id.
+A person track lives for person_lost_s after its last sighting.  B's tracker
+keeps a person's id for ITS ``max_age_s`` (2 s, common/tracker.py) after the
+last detection; person_lost_s is longer (5 s since 2026-12-23, see
+RoomConfig), so a person missed for 2-5 s, or seen again after an outage,
+comes back under a NEW id.  The room continues them onto the track they left
+when the box overlaps it (``_continue_ids``, IoU >= ``room.adopt_iou``): the
+filters, labels, sit timer and history go on as if the id had not changed.
+The interval since the last sighting belongs, for the labels, to what was shown
+during it -- the confirmed label -- whenever the person was not seen in it: a
+hold (``held``), or records lost on the way (``lost``, a gap in ``seq``).
+Per person the room keeps smoothed keypoints (KeypointSmoother), a low-passed
+box, posture, motion and location, keyed by tracker id.  A second box on a
+person of the same record does not start a track (``_drop_duplicates``).
 
 Two clocks, two jobs (design 3.2, 6)
 ------------------------------------
@@ -51,6 +60,8 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
+from common.tracker import iou
+
 from .config import DEFAULT_MAX_DT_S, from_keys, to_keys
 from .filters import KeypointSmoother, clamp_dt
 from .location import locate, rest_zone_present
@@ -62,7 +73,7 @@ OCCUPANCY_LABELS = (PRESENT, HOLD, EMPTY, UNKNOWN)
 
 CONFIG_PREFIX = "room"                        # config keys: room.<name>, except the design's own
 CONFIG_KEYS = {                               # field -> config key the design names
-    "person_lost_s": "person.lost_s",         # design 3.2, provisional 2.0
+    "person_lost_s": "person.lost_s",         # design 3.2, provisional 2.0; 5.0 since 2026-12-23
     "offline_s": "offline_s",                 # design 3.2, provisional 3.0
     "unknown_reset_s": "unknown_reset_s",     # design 5.3, provisional 60
     "max_dt_s": "clock.max_dt_s",             # design 6, provisional 2.0
@@ -72,9 +83,22 @@ CONFIG_KEYS = {                               # field -> config key the design n
 @dataclass(frozen=True)
 class RoomConfig:
     """Room-level time constants in seconds.  The design's four are its
-    provisional values; the rest are ASSUMPTIONS (basis noted)."""
+    provisional values, except person_lost_s (basis noted); the rest are
+    ASSUMPTIONS (basis noted)."""
 
-    person_lost_s: float = 2.0        # person.lost_s: missed detections shorter than this are held
+    person_lost_s: float = 5.0        # person.lost_s: missed detections shorter than this are held.  Was the
+                                      # design's provisional 2.0, the same as B's tracker max_age_s.  Raised
+                                      # on 2026-12-23 (optimization-plan item 6): with 2 s, a missed
+                                      # detection of 2.5 s or more, or any outage of 2 s or more (the X3
+                                      # used to be dropped by the router every 10.4 min for 10.7 s), let
+                                      # the track go and the prolonged-sit timer with it -- on the
+                                      # desk_walk replay a 70 s sit lost its timer at 10.3 s.  With 5 s
+                                      # and the id continuation a 3 s and a 5 s miss and a 10.7 s outage
+                                      # keep it (scripts/inject_gaps.py).  Cost, measured on the same
+                                      # replay: a real departure is "nobody" after 5.24-5.36 s instead of
+                                      # 2.13-2.17 s (the timeline gives the held time back), and at the
+                                      # 1/s keepalive cadence five empty records, not two, mean
+                                      # "nobody" (design 3.2's known limitation, counted in fives now)
     offline_s: float = 3.0            # offline_s: no record for this long = unknown
     unknown_reset_s: float = 60.0     # unknown_reset_s: unknown for this long clears everything
     max_dt_s: float = DEFAULT_MAX_DT_S   # clock.max_dt_s: clamp on one record interval
@@ -82,7 +106,20 @@ class RoomConfig:
     box_tau_s: float = 0.2            # low-pass on the person box: a fifth of the posture hold, so a
                                       # real move shows within the posture's own latency
     kps_min_cutoff: float = 1.5       # KeypointSmoother defaults, calibrated for pixel keypoints in
-    kps_beta: float = 0.05            # the previous project (filters.py); untested on these cameras
+    kps_beta: float = 0.0             # the previous project (filters.py).  beta 0.05 -> 0 on 2026-12-23:
+                                      # measured on the desk_walk replay (BPU keypoints, still sit
+                                      # 160.5-228 s, 919 pairs of sightings < 0.2 s apart), the joints'
+                                      # frame-to-frame displacement relative to the torso centre went
+                                      # from p50/p90/p99 0.90/3.34/25.4 px to 0.74/2.40/12.1 px, with no
+                                      # lag added at the sit-down and the stand-up (research-PC端 建议 7)
+    dup_iou: float = 0.3              # a new id whose box overlaps a kept person of the same record by this
+                                      # IoU is a second box on that person, not a new track (B's tracker
+                                      # gave one person two ids in 3 records of the desk_walk replay,
+                                      # IoU 0.33-0.37; each left a 2 s "ghost"); the tracker's own IOU_THR
+    adopt_iou: float = 0.3            # a new id whose box overlaps an absent track's last box by this IoU
+                                      # continues that track (_continue_ids); the tracker's IOU_THR.  A
+                                      # person who moved a third of their box between the last sighting
+                                      # and the first one after a gap is somebody else to this rule
 
     def __post_init__(self) -> None:
         for name in ("person_lost_s", "offline_s", "unknown_reset_s", "max_dt_s", "multi_person_s"):
@@ -90,6 +127,9 @@ class RoomConfig:
                 raise ValueError(f"{name} must be > 0")
         if self.box_tau_s < 0:
             raise ValueError("box_tau_s must be >= 0")
+        for name in ("dup_iou", "adopt_iou"):
+            if not 0.0 < getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} must be in (0, 1]")
 
 
 def room_keys(cfg: RoomConfig | None = None) -> dict:
@@ -188,8 +228,10 @@ class _Track:
         self.lost_s = 0.0
         self.held = False
         self._smoother = KeypointSmoother(min_cutoff=cfg.kps_min_cutoff, beta=cfg.kps_beta)
+        mcfg = motion_cfg or MotionConfig()
         self._posture = PostureClassifier(posture_cfg, max_dt_s)
-        self._motion = MotionClassifier(motion_cfg, max_dt_s)
+        self._motion = MotionClassifier(mcfg, max_dt_s)
+        self._m_smoother = KeypointSmoother(min_cutoff=mcfg.kps_min_cutoff, beta=mcfg.kps_beta)
         self._max_dt_s = max_dt_s
         self._tau = cfg.box_tau_s
         self.box: tuple[float, float, float, float] | None = None
@@ -199,11 +241,19 @@ class _Track:
     def set_frame_h(self, frame_h: float | None) -> None:
         self._posture.frame_h = frame_h
 
-    def observe(self, t: float, dt_room: float, box, kps: np.ndarray, zones) -> None:
-        """One sighting at timeline time t; dt_room is the room's counted interval."""
+    def set_motion_cfg(self, motion_cfg) -> None:
+        """The motion classifier reads its own smoothing of the raw keypoints
+        (``motion.kps_min_cutoff`` / ``motion.kps_beta``, see MotionConfig)."""
+        self._m_smoother = KeypointSmoother(min_cutoff=motion_cfg.kps_min_cutoff, beta=motion_cfg.kps_beta)
+
+    def observe(self, t: float, dt_room: float, box, kps: np.ndarray, zones, lost: bool = False) -> None:
+        """One sighting at timeline time t; dt_room is the room's counted interval.
+        ``lost``: records B sent never arrived since the previous one, so nobody looked at
+        the frames in between -- for the labels the interval is like a hold."""
         real = None if self._t_obs is None else max(t - self._t_obs, 1e-3)   # for the filters
         # hysteresis time: since this person was last seen, clamped, unless the room was unknown
         dt_p = 0.0 if (self._t_obs is None or dt_room <= 0.0) else clamp_dt(t, self._t_obs, self._max_dt_s)
+        unseen = self.held or lost                # the first sighting after a hold, or after lost records
         self._t_obs = t
         self.last_seen_t = t
         self.lost_s = 0.0
@@ -215,8 +265,9 @@ class _Track:
         else:
             a = 1.0 - math.exp(-real / self._tau)
             self.box = tuple(b + a * (n - b) for b, n in zip(self.box, box))
-        posture = self._posture.update(self.kps, self.box, t, dt=dt_p)
-        motion = self._motion.update(self.kps, t, dt=dt_p, posture=posture.label)
+        posture = self._posture.update(self.kps, self.box, t, dt=dt_p, held=unseen)
+        motion = self._motion.update(self._m_smoother.update(kps, real), t, dt=dt_p, posture=posture.label,
+                                     held=unseen)
         self.posture, self.posture_conf, self.posture_raw = posture.label, posture.confidence, posture.raw
         self.motion, self.motion_conf = motion.label, motion.confidence
         self.location = locate(self.box, zones)
@@ -260,6 +311,7 @@ class RoomState:
         self._zones: tuple = ()
         self._has_rest = False
         self._tracks: dict[int, _Track] = {}
+        self._alias: dict[int, int] = {}   # B's newer id -> the track it continues (_continue_ids)
         self.set_zones(zones)
         if frame_h is not _UNSET:
             self.set_frame_h(frame_h)
@@ -272,6 +324,8 @@ class RoomState:
         self._last_person_t: float | None = None
         self._multi_s = 0.0
         self._n_prev = 0
+        self.duplicates = 0                # second boxes dropped so far (see _drop_duplicates)
+        self.adopted = 0                   # new ids continued onto an absent track so far (_continue_ids)
 
     # ------------------------------------------------------------- config --
 
@@ -310,6 +364,7 @@ class RoomState:
         for tr in self._tracks.values():
             tr._posture.reconfigure(self._posture_cfg or PostureConfig())
             tr._motion.reconfigure(self._motion_cfg or MotionConfig())
+            tr.set_motion_cfg(self._motion_cfg or MotionConfig())
             tr._max_dt_s = self.max_dt_s
             tr._tau = self.cfg.box_tau_s
 
@@ -324,6 +379,7 @@ class RoomState:
         """Drop every person and every room timer; True if there was anything."""
         had = bool(self._tracks) or self._occupancy != UNKNOWN or self._last_person_t is not None
         self._tracks = {}
+        self._alias = {}
         self._multi_s = 0.0
         self._n_prev = 0
         self._last_person_t = None
@@ -357,16 +413,93 @@ class RoomState:
             out.append((pid, box, _clean_kps(arr)))
         return out
 
+    def _drop_duplicates(self, entries: list) -> list:
+        """A second box on a person of the same record is not a new track.
+
+        B's tracker matches one-to-one; a person detected twice in one frame gets a
+        second id for the box that lost the draw (measured on the desk_walk replay,
+        2026-12-23: three records, IoU 0.33-0.37 with the person's own box), and that
+        id then lived on as a held "ghost" for person_lost_s with a posture of its own.
+        A new id whose box overlaps a person kept in this record by IoU >=
+        ``room.dup_iou`` is dropped.  Persons the room already tracks are kept whatever
+        overlaps them (two tracked people may stand close); new ids are judged in B's
+        order (by score), each against everybody kept before it."""
+        if len(entries) < 2:
+            return entries
+        tracked = {pid for pid, _, _ in entries if pid in self._tracks}
+        boxes = [box for pid, box, _ in entries if pid in tracked]
+        out = []
+        for pid, box, kps in entries:
+            if pid not in tracked and any(iou(box, b) >= self.cfg.dup_iou for b in boxes):
+                self.duplicates += 1
+                continue
+            out.append((pid, box, kps))
+            boxes.append(box)
+        return out
+
+    def _continue_ids(self, entries: list) -> list:
+        """A person back under a new id goes on as the track they left.
+
+        B's tracker keeps an id for its own ``max_age_s`` (2 s) after the last
+        detection, shorter than ``person_lost_s``: after a missed detection of 2-5 s,
+        or after an outage (no frames reached B either), the same person comes back
+        under an id the room does not know, and without this rule the old track expired
+        with its labels, sit timer and history while a stranger started beside it
+        (measured on the desk_walk replay: a 3 s miss reset a 10.3 s sit timer to 0).
+        An unknown id whose box overlaps the last box of a track ABSENT from this
+        record by IoU >= ``room.adopt_iou`` continues that track, under the track's
+        own id; the newest id is remembered (``_alias``) so the records that follow
+        need no test.  Best pair first, one id per track and one track per id.  An id
+        that overlaps nobody absent is somebody new.  Two people arriving within
+        person_lost_s of each other at the same place cannot be told apart by a box
+        (single-person system, design 1)."""
+        out, kept = [], set()
+        for pid, box, kps in entries:
+            tgt = self._alias.get(pid)
+            if tgt is not None and (tgt not in self._tracks or tgt in kept):
+                self._alias.pop(pid, None)           # that track is gone, or is here under its own id
+                tgt = None
+            out.append((tgt if tgt is not None else pid, box, kps))
+            kept.add(out[-1][0])
+        new = [(i, box) for i, (pid, box, _) in enumerate(out) if pid not in self._tracks]
+        present = {pid for pid, _, _ in out}
+        absent = [pid for pid, tr in self._tracks.items() if pid not in present and tr.box is not None]
+        if not new or not absent:
+            return out
+        pairs = sorted(((iou(box, self._tracks[pid].box), i, pid) for i, box in new for pid in absent),
+                       key=lambda p: (-p[0], p[1], p[2]))      # best pair first; a tie goes to the earlier
+        used = set()                                          # entry and to the lower track id
+        for overlap, i, pid in pairs:
+            if overlap < self.cfg.adopt_iou:
+                break
+            if i in used or pid in used:
+                continue
+            used.update((i, pid))
+            self._alias[out[i][0]] = pid
+            out[i] = (pid, out[i][1], out[i][2])
+            self.adopted += 1
+        return out
+
+    def _forget(self, pid: int) -> None:
+        """A track is gone (debounced nobody, or the room forgot everything): the newer
+        ids that continued it are only ids again."""
+        del self._tracks[pid]
+        for new in [k for k, v in self._alias.items() if v == pid]:
+            del self._alias[new]
+
     def _expire(self, now: float) -> None:
         """No record for longer than unknown_reset_s: timers and history go (design 5.3)."""
         if self._last_rx is not None and now - self._last_rx > self.cfg.unknown_reset_s:
             self._clear()
 
     def update(self, t: float, persons, *, rx: float | None = None,
-               frame_h: float | None = None) -> RoomSnapshot:
+               frame_h: float | None = None, lost: bool = False) -> RoomSnapshot:
         """Feed one ``obs`` record: its timeline time and its persons.  `frame_h`
         is the record's image height (the ``obs`` ``h``); `rx` its receive time
-        on the PC's monotonic clock (only the watchdog reads it)."""
+        on the PC's monotonic clock (only the watchdog reads it); `lost` True when
+        records B sent never arrived since the previous one (a gap in ``seq``: the
+        pipeline knows) -- the time still counts (design 6), but for the labels the
+        interval is like a hold, not the previous frame's."""
         t = _check_t(t, "t")
         rx = t if rx is None else _check_t(rx, "rx")
         entries = self._read(persons)
@@ -377,6 +510,7 @@ class RoomState:
         if frame_h is not None and frame_h != self._frame_h:
             self.set_frame_h(frame_h)
         self._expire(rx)
+        entries = self._drop_duplicates(self._continue_ids(entries))
 
         # The watchdog alone decides whether the room was unknown: receive clock.
         was_unknown = self._last_rx is not None and rx - self._last_rx > self.cfg.offline_s
@@ -393,14 +527,14 @@ class RoomState:
                 tr = _Track(pid, t, self.cfg, self._posture_cfg, self._motion_cfg, self.max_dt_s,
                             self._frame_h)
                 self._tracks[pid] = tr
-            tr.observe(t, dt, box, kps, self._zones)
+            tr.observe(t, dt, box, kps, self._zones, lost=lost)
             seen.add(pid)
         for pid in [p for p in self._tracks if p not in seen]:
             tr = self._tracks[pid]
             tr.lost_s += dt
             tr.held = True
             if tr.lost_s >= self.cfg.person_lost_s:
-                del self._tracks[pid]
+                self._forget(pid)
 
         if seen:
             occ, self._last_person_t = PRESENT, t

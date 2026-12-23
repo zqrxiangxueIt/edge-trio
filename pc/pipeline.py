@@ -564,7 +564,9 @@ class Pipeline:
                 self._room_t[room] = rec.t
                 self._unclocked[room] = rec.unclocked
                 self._last_wall = rec.rx_wall
-                snap = self._rooms[room].update(rec.t, rec.persons, rx=rec.rx, frame_h=rec.h)
+                # records B sent that never came (a gap in seq): nobody looked at the frames between
+                lost = self._link[room].seq is not None and rec.seq > self._link[room].seq + 1
+                snap = self._rooms[room].update(rec.t, rec.persons, rx=rec.rx, frame_h=rec.h, lost=lost)
                 self._after(snap)
                 self._link[room].on_record(rec)
                 self.tick(rx, wall)              # a silent room is re-judged at this instant

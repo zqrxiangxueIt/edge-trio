@@ -1,0 +1,185 @@
+run data\e2e_replay\desk_walk_20261223_083244: clip time 0 = PC 1797985971.306; off_bp -1.6057 s; config {'sit.min_s': 60.0}
+
+== as recorded: 2545 room1 records; persons [1, 3, 5, 6]
+prolonged-sit alerts: person 5 sat from 159.66, fired 219.67 at 60.00 s
+usage (live): sit 133.60  stand 40.15  other 2.97  unknown 1.47  person 178.19  dwell {'room1': 178.19431972503662}
+usage (stored in the history): sit 133.60  stand 40.15  other 2.97  unknown 1.47  dwell {'room1': 178.19431972503662}
+label runs (clip s): person, posture / motion / location, start - end
+  1  unknown       unknown  other     2.76 -    3.07
+  1  sitting       unknown  other     3.07 -    3.63
+  1  sitting       vigorous other     3.63 -    6.32
+  1  sitting       still    other     6.32 -    7.22
+  1  sitting       vigorous other     7.22 -    8.81
+  1  sitting       still    other     8.81 -    9.31
+  1  sitting       vigorous other     9.31 -   11.18
+  1  sitting       still    other    11.18 -   12.07
+  1  sitting       vigorous other    12.07 -   16.25
+  1  sitting       still    other    16.25 -   19.00
+  1  sitting       vigorous other    19.00 -   19.91
+  1  sitting       still    other    19.91 -   25.21
+  1  sitting       vigorous other    25.21 -   26.64
+  1  sitting       still    other    26.64 -   27.41
+  1  sitting       vigorous other    27.41 -   28.60
+  1  sitting       still    other    28.60 -   31.28
+  3  unknown       unknown  other    55.07 -   55.54
+  3  sitting       unknown  other    55.54 -   56.04
+  3  sitting       still    other    56.04 -   58.35
+  3  squat_or_bend still    other    58.35 -   61.01
+  3  sitting       still    other    61.01 -   63.56
+  3  squat_or_bend still    other    63.56 -   63.87
+  3  sitting       still    other    63.87 -   64.91
+  3  sitting       vigorous other    64.91 -   66.71
+  3  sitting       still    other    66.71 -   67.51
+  3  sitting       vigorous other    67.51 -   70.21
+  3  sitting       still    other    70.21 -   82.07
+  3  sitting       vigorous other    82.07 -   82.83
+  3  sitting       still    other    82.83 -   92.50
+  3  sitting       vigorous other    92.50 -   93.51
+  3  standing      vigorous other    93.51 -  105.01
+  3  standing      still    other   105.01 -  105.77
+  3  standing      vigorous other   105.77 -  107.10
+  3  standing      still    other   107.10 -  109.87
+  3  standing      vigorous other   109.87 -  112.47
+  3  standing      still    other   112.47 -  122.64
+  3  standing      vigorous other   122.64 -  125.36
+  5  unknown       unknown  other   155.07 -  155.43
+  5  standing      unknown  other   155.43 -  156.16
+  5  standing      vigorous other   156.16 -  157.69
+  5  standing      walking  other   157.69 -  159.59
+  5  standing      vigorous other   159.59 -  159.66
+  5  sitting       vigorous other   159.66 -  160.93
+  5  sitting       still    other   160.93 -  220.16
+  5  sitting       vigorous other   220.16 -  220.73
+  5  sitting       still    other   220.73 -  222.63
+  5  sitting       vigorous other   222.63 -  223.19
+  5  sitting       still    other   223.19 -  224.59
+  5  sitting       vigorous other   224.59 -  226.92
+  5  sitting       still    other   226.92 -  229.52
+  5  sitting       vigorous other   229.52 -  230.05
+  5  standing      vigorous other   230.05 -  231.43
+  5  standing      walking  other   231.43 -  232.65
+  6  unknown       unknown  other   242.39 -  242.72
+  6  standing      unknown  other   242.72 -  243.29
+  6  standing      vigorous other   243.29 -  244.18
+departures: person, last seen, last segment ends, shown after the last sighting
+  1  last seen 31.27  segment ends 31.28  +0.01 s
+  3  last seen 125.37  segment ends 125.36  +-0.00 s
+  5  last seen 232.66  segment ends 232.65  +-0.01 s
+  6  last seen 244.19  segment ends 244.18  +-0.00 s
+  shown after the last sighting, all persons: 0.00 s
+sit timer while the posture is not sitting: person, posture, from - to, timer at start -> max
+  3  squat_or_bend   58.34 -   60.94  2.80 -> 2.80
+  3  squat_or_bend   63.57 -   63.81  5.36 -> 5.36
+  3  standing        93.50 -  113.47  35.00 -> 35.00
+  5  standing       230.06 -  236.92  70.39 -> 70.39
+     0.00 -   28.50 sitting      present 94.4%  hold 5.6%  empty 0.0%  unknown 0.0%  posture {'sitting': 98.6, 'unknown': 1.4}  sit max 25.3
+    28.50 -   54.67 out_of_view  present 59.3%  hold 10.2%  empty 30.5%  unknown 0.0%  posture {'sitting': 100.0}  sit max 32.4
+    54.67 -   93.50 sitting      present 98.7%  hold 1.3%  empty 0.0%  unknown 0.0%  posture {'sitting': 91.0, 'squat_or_bend': 7.6, 'unknown': 1.3}  sit max 34.9
+    93.50 -  125.67 standing     present 99.8%  hold 0.2%  empty 0.0%  unknown 0.0%  posture {'standing': 100.0}  sit max 35.0
+   125.67 -  155.00 out_of_view  present 0.0%  hold 14.3%  empty 85.7%  unknown 0.0%  posture {'standing': 100.0}  sit max 0.0
+   155.00 -  159.50 standing     present 100.0%  hold 0.0%  empty 0.0%  unknown 0.0%  posture {'standing': 92.1, 'unknown': 7.9}  sit max 0.0
+   159.50 -  230.17 sitting      present 100.0%  hold 0.0%  empty 0.0%  unknown 0.0%  posture {'sitting': 99.7, 'standing': 0.3}  sit max 70.4
+   230.17 -  232.83 standing     present 97.1%  hold 2.9%  empty 0.0%  unknown 0.0%  posture {'standing': 100.0}  sit max 70.4
+   232.83 -  242.33 out_of_view  present 0.0%  hold 44.4%  empty 55.6%  unknown 0.0%  posture {'standing': 100.0}  sit max 70.4
+   242.33 -  244.33 standing     present 96.3%  hold 3.7%  empty 0.0%  unknown 0.0%  posture {'standing': 81.5, 'unknown': 18.5}  sit max 0.0
+   244.33 -  299.83 out_of_view  present 0.0%  hold 7.5%  empty 92.5%  unknown 0.0%  posture {'standing': 100.0}  sit max 0.0
+plan windows: motion label of the person seen, by record / by time
+  still_sit_160_228      {'records': 927, 'by_record_pct': {'still': 93.5, 'vigorous': 6.5}, 'by_time_pct': {'still': 93.6, 'vigorous': 6.4}}
+  standing_94_125        {'records': 420, 'by_record_pct': {'vigorous': 56.2, 'still': 43.8}, 'by_time_pct': {'vigorous': 55.7, 'still': 44.3}}
+  walk_in_155.5_159.5    {'records': 56, 'by_record_pct': {'walking': 46.4, 'vigorous': 39.3, 'unknown': 14.3}, 'by_time_pct': {'walking': 45.8, 'vigorous': 39.0, 'unknown': 15.3}}
+keypoint jitter 160.5-228 s (px, joint vs torso centre): {'pairs': 919, 'p50': 0.74, 'p90': 2.4, 'p99': 12.12}
+against the draft annotation: {'records': 2366, 'agree': 0.9738, 'unknown': 0.0093}
+
+injecting: empty 170.0 +5.0 s (67 records before, 5 after) -> 2483 records
+
+== with the gap(s): 2483 room1 records; persons [1, 3, 5, 6]
+prolonged-sit alerts: person 5 sat from 159.66, fired 219.67 at 60.00 s
+usage (live): sit 133.60  stand 40.15  other 2.97  unknown 1.47  person 178.19  dwell {'room1': 178.19431972503662}
+usage (stored in the history): sit 133.60  stand 40.15  other 2.97  unknown 1.47  dwell {'room1': 178.19431972503662}
+label runs (clip s): person, posture / motion / location, start - end
+  1  unknown       unknown  other     2.76 -    3.07
+  1  sitting       unknown  other     3.07 -    3.63
+  1  sitting       vigorous other     3.63 -    6.32
+  1  sitting       still    other     6.32 -    7.22
+  1  sitting       vigorous other     7.22 -    8.81
+  1  sitting       still    other     8.81 -    9.31
+  1  sitting       vigorous other     9.31 -   11.18
+  1  sitting       still    other    11.18 -   12.07
+  1  sitting       vigorous other    12.07 -   16.25
+  1  sitting       still    other    16.25 -   19.00
+  1  sitting       vigorous other    19.00 -   19.91
+  1  sitting       still    other    19.91 -   25.21
+  1  sitting       vigorous other    25.21 -   26.64
+  1  sitting       still    other    26.64 -   27.41
+  1  sitting       vigorous other    27.41 -   28.60
+  1  sitting       still    other    28.60 -   31.28
+  3  unknown       unknown  other    55.07 -   55.54
+  3  sitting       unknown  other    55.54 -   56.04
+  3  sitting       still    other    56.04 -   58.35
+  3  squat_or_bend still    other    58.35 -   61.01
+  3  sitting       still    other    61.01 -   63.56
+  3  squat_or_bend still    other    63.56 -   63.87
+  3  sitting       still    other    63.87 -   64.91
+  3  sitting       vigorous other    64.91 -   66.71
+  3  sitting       still    other    66.71 -   67.51
+  3  sitting       vigorous other    67.51 -   70.21
+  3  sitting       still    other    70.21 -   82.07
+  3  sitting       vigorous other    82.07 -   82.83
+  3  sitting       still    other    82.83 -   92.50
+  3  sitting       vigorous other    92.50 -   93.51
+  3  standing      vigorous other    93.51 -  105.01
+  3  standing      still    other   105.01 -  105.77
+  3  standing      vigorous other   105.77 -  107.10
+  3  standing      still    other   107.10 -  109.87
+  3  standing      vigorous other   109.87 -  112.47
+  3  standing      still    other   112.47 -  122.64
+  3  standing      vigorous other   122.64 -  125.36
+  5  unknown       unknown  other   155.07 -  155.43
+  5  standing      unknown  other   155.43 -  156.16
+  5  standing      vigorous other   156.16 -  157.69
+  5  standing      walking  other   157.69 -  159.59
+  5  standing      vigorous other   159.59 -  159.66
+  5  sitting       vigorous other   159.66 -  160.93
+  5  sitting       still    other   160.93 -  220.16
+  5  sitting       vigorous other   220.16 -  220.73
+  5  sitting       still    other   220.73 -  222.63
+  5  sitting       vigorous other   222.63 -  223.19
+  5  sitting       still    other   223.19 -  224.59
+  5  sitting       vigorous other   224.59 -  226.92
+  5  sitting       still    other   226.92 -  229.52
+  5  sitting       vigorous other   229.52 -  230.05
+  5  standing      vigorous other   230.05 -  231.43
+  5  standing      walking  other   231.43 -  232.65
+  6  unknown       unknown  other   242.39 -  242.72
+  6  standing      unknown  other   242.72 -  243.29
+  6  standing      vigorous other   243.29 -  244.18
+departures: person, last seen, last segment ends, shown after the last sighting
+  1  last seen 31.27  segment ends 31.28  +0.01 s
+  3  last seen 125.37  segment ends 125.36  +-0.00 s
+  5  last seen 232.66  segment ends 232.65  +-0.01 s
+  6  last seen 244.19  segment ends 244.18  +-0.00 s
+  shown after the last sighting, all persons: 0.00 s
+sit timer while the posture is not sitting: person, posture, from - to, timer at start -> max
+  3  squat_or_bend   58.34 -   60.94  2.80 -> 2.80
+  3  squat_or_bend   63.57 -   63.81  5.36 -> 5.36
+  3  standing        93.50 -  113.47  35.00 -> 35.00
+  5  standing       230.06 -  236.92  70.39 -> 70.39
+     0.00 -   28.50 sitting      present 94.4%  hold 5.6%  empty 0.0%  unknown 0.0%  posture {'sitting': 98.6, 'unknown': 1.4}  sit max 25.3
+    28.50 -   54.67 out_of_view  present 59.3%  hold 10.2%  empty 30.5%  unknown 0.0%  posture {'sitting': 100.0}  sit max 32.4
+    54.67 -   93.50 sitting      present 98.7%  hold 1.3%  empty 0.0%  unknown 0.0%  posture {'sitting': 91.0, 'squat_or_bend': 7.6, 'unknown': 1.3}  sit max 34.9
+    93.50 -  125.67 standing     present 99.8%  hold 0.2%  empty 0.0%  unknown 0.0%  posture {'standing': 100.0}  sit max 35.0
+   125.67 -  155.00 out_of_view  present 0.0%  hold 14.3%  empty 85.7%  unknown 0.0%  posture {'standing': 100.0}  sit max 0.0
+   155.00 -  159.50 standing     present 100.0%  hold 0.0%  empty 0.0%  unknown 0.0%  posture {'standing': 92.1, 'unknown': 7.9}  sit max 0.0
+   159.50 -  230.17 sitting      present 99.4%  hold 0.6%  empty 0.0%  unknown 0.0%  posture {'sitting': 99.7, 'standing': 0.3}  sit max 70.4
+   230.17 -  232.83 standing     present 97.1%  hold 2.9%  empty 0.0%  unknown 0.0%  posture {'standing': 100.0}  sit max 70.4
+   232.83 -  242.33 out_of_view  present 0.0%  hold 44.4%  empty 55.6%  unknown 0.0%  posture {'standing': 100.0}  sit max 70.4
+   242.33 -  244.33 standing     present 96.3%  hold 3.7%  empty 0.0%  unknown 0.0%  posture {'standing': 81.5, 'unknown': 18.5}  sit max 0.0
+   244.33 -  299.83 out_of_view  present 0.0%  hold 7.5%  empty 92.5%  unknown 0.0%  posture {'standing': 100.0}  sit max 0.0
+plan windows: motion label of the person seen, by record / by time
+  still_sit_160_228      {'records': 860, 'by_record_pct': {'still': 93.0, 'vigorous': 7.0}, 'by_time_pct': {'still': 93.6, 'vigorous': 6.4}}
+  standing_94_125        {'records': 420, 'by_record_pct': {'vigorous': 56.2, 'still': 43.8}, 'by_time_pct': {'vigorous': 55.7, 'still': 44.3}}
+  walk_in_155.5_159.5    {'records': 56, 'by_record_pct': {'walking': 46.4, 'vigorous': 39.3, 'unknown': 14.3}, 'by_time_pct': {'walking': 45.8, 'vigorous': 39.0, 'unknown': 15.3}}
+keypoint jitter 160.5-228 s (px, joint vs torso centre): {'pairs': 852, 'p50': 0.74, 'p90': 2.42, 'p99': 12.09}
+against the draft annotation: {'records': 2299, 'agree': 0.973, 'unknown': 0.0096}
+gap empty 170.0 +5.0 s: 5 records inside, occupancy {'hold': 5}; sit timer 10.33 at 169.997 (person 5) -> 15.37 at 175.029 (person 5, sitting); max in the next 60 s 70.39
+numbers written: data\pcside\ref--empty1705.json

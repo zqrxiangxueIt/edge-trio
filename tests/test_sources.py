@@ -6,6 +6,7 @@ timestamps (OpenCV reports 25 fps for a raw .mjpg the camera wrote at 30)."""
 
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -124,14 +125,30 @@ def file_source(monkeypatch):
 def hand_out_times(src, n, clock, advance_before=None):
     """The virtual times, relative to the first read, at which the next ``n`` frames go
     out; ``advance_before`` (a function of the frame index) may stall the reader
-    before a frame."""
+    before a frame.  Every stamp is the clock's time at the hand-out unless the
+    source plans its stamps (then ``stamped_times`` says what they are)."""
     out, t0 = [], clock.now
     for i in range(n):
         if advance_before is not None:
             clock.now += advance_before(i)
         item = src.read()
-        assert item is not None and item[0] == "frame" and item[1] == clock.time()
+        assert item is not None and item[0] == "frame"
+        if src.planned_capture(src._n - 1) is None:
+            assert item[1] == clock.time()                     # stamped with the hand-out
+        else:
+            assert item[1] <= clock.time() + 1e-9              # planned: never after the hand-out
         out.append(round(clock.now - t0, 6))
+    return out
+
+
+def stamped_times(src, n, clock, advance_before=None):
+    """``t_capture`` of the next ``n`` frames relative to the clock at the first read."""
+    out, t0 = [], clock.now
+    for i in range(n):
+        if advance_before is not None:
+            clock.now += advance_before(i)
+        _frame, t = src.read()
+        out.append(round(t - clock.time() + clock.now - t0, 9))
     return out
 
 
@@ -155,6 +172,64 @@ def test_capture_timestamps_set_the_pace_frame_by_frame(file_source):
     assert hand_out_times(src, 1, file_source) == [0.032]               # 0.164 s after frame 0: one more step
     assert sources.VideoFileSource("clip.mjpg", stamps=stamps).due_in(3) == pytest.approx(0.1)
     assert sources.VideoFileSource("clip.mjpg").due_in(3) is None       # a fixed rate has no per-frame schedule
+
+
+FIXTURE_TS = Path(__file__).resolve().parent / "fixtures" / "desk_walk_capture.ts"
+
+
+def test_a_replay_is_stamped_with_each_frame_s_planned_time(file_source):
+    """Since 2026-12-23 (design.md 7, docs/benchmarks.md): a replay paced by a .ts
+    stamps frame n with the planned time ``t0_wall + (stamps[n] - stamps[0])`` -- the
+    camera's capture beat, without the replay's own lateness.  The fixture is the
+    .ts of desk_walk: 9000 kernel timestamps in the 32 / 32 / 36 ms beat (a 144 ms
+    step where the recorder lost a frame, the first one here)."""
+    stamps = sources.read_capture_stamps(FIXTURE_TS)
+    assert len(stamps) == 9000 and stamps[-1] - stamps[0] == pytest.approx(300.051, abs=0.001)
+    assert Counter(round((b - a) * 1000) for a, b in zip(stamps, stamps[1:])) == {32: 6009, 36: 2989, 144: 1}
+    src = sources.VideoFileSource("clip.mjpg", stamps=stamps)
+    assert src.planned_ts and src.planned_capture(0) is None           # frame 0 is not out yet: no plan
+    rel = [round(s - stamps[0], 6) for s in stamps[:6]]
+    assert rel == [0.0, 0.144035, 0.180011, 0.212025, 0.244041, 0.280016]
+    assert hand_out_times(src, 6, file_source) == rel                  # paced as recorded
+    assert src.planned_capture(5) == pytest.approx(5000.0 + file_source.now)   # the last one handed out: now
+    got = stamped_times(sources.VideoFileSource("clip.mjpg", stamps=stamps), 6, file_source)
+    assert got == pytest.approx(rel)                                    # and stamped as planned
+
+
+def test_a_late_frame_keeps_its_planned_stamp_until_the_replay_re_anchors(file_source):
+    """The stamp is the plan, not the hand-out.  A stall of 40 ms before frame 2
+    (due at 64 ms, so it goes out 8 ms late; less than a frame period past due,
+    so no re-anchor): frame 2 is stamped 64 ms and handed out at 72 ms, frame 3
+    is on time again.  A stall of a second re-anchors the replay (it jumps to
+    "now"), the plan moves with it, and the stamp is the hand-out again."""
+    stamps = [0.0, 0.032, 0.064, 0.1, 0.133, 0.165, 0.2]
+    stall = lambda i: 0.040 if i == 2 else 0.0                           # noqa: E731
+    assert hand_out_times(sources.VideoFileSource("clip.mjpg", stamps=stamps), 4, file_source, stall) \
+        == [0.0, 0.032, 0.072, 0.1]
+    assert stamped_times(sources.VideoFileSource("clip.mjpg", stamps=stamps), 4, file_source, stall) \
+        == pytest.approx([0.0, 0.032, 0.064, 0.1])
+    long = lambda i: 1.0 if i == 2 else 0.0                              # noqa: E731
+    times = hand_out_times(sources.VideoFileSource("clip.mjpg", stamps=stamps), 6, file_source, long)
+    assert times == [0.0, 0.032, 1.032, 1.068, 1.101, 1.133]
+    assert stamped_times(sources.VideoFileSource("clip.mjpg", stamps=stamps), 6, file_source, long) \
+        == pytest.approx(times)                                         # after the re-anchor the stamps are the hand-outs
+
+
+def test_the_hand_out_stamp_is_still_available(file_source):
+    """``planned_ts=False`` (``a_edge.edge_main --handout-ts``): what every replay
+    did until 2026-12-23 -- the stamp is the moment the frame is handed out, its
+    lateness included.  A fixed-rate replay has no plan either way."""
+    stamps = [0.0, 0.032, 0.064, 0.1]
+    stall = lambda i: 0.040 if i == 2 else 0.0                           # noqa: E731
+    src = sources.VideoFileSource("clip.mjpg", stamps=stamps, planned_ts=False)
+    assert not src.planned_ts and src.planned_capture(0) is None
+    times = hand_out_times(src, 4, file_source, stall)
+    assert times == [0.0, 0.032, 0.072, 0.1]
+    assert stamped_times(sources.VideoFileSource("clip.mjpg", stamps=stamps, planned_ts=False), 4, file_source, stall) \
+        == pytest.approx(times)                                         # stamped when it went out: the late one late
+    fixed = sources.VideoFileSource("clip.mjpg", fps=25.0)
+    assert fixed.planned_ts and fixed.planned_capture(0) is None
+    assert hand_out_times(fixed, 3, file_source) == [0.0, 0.04, 0.08]
 
 
 def test_a_stall_reanchors_instead_of_bursting_through_the_backlog(file_source):
@@ -200,15 +275,21 @@ def test_edge_main_picks_the_ts_and_the_fps(monkeypatch, capsys):
         made = {}
 
         class Recorder:                                                       # stands in for VideoFileSource
-            def __init__(self, path, realtime=True, fps=None, stamps=None):
-                made.update(path=str(path), realtime=realtime, fps=fps, stamps=stamps)
+            def __init__(self, path, realtime=True, fps=None, stamps=None, planned_ts=True):
+                made.update(path=str(path), realtime=realtime, fps=fps, stamps=stamps, planned_ts=planned_ts)
                 self.stamps, self.fps, self.metadata_fps = stamps, fps or 25.0, 25.0
+                self.planned_ts = planned_ts
 
         monkeypatch.setattr(edge_main, "VideoFileSource", Recorder)
         base = ["--source", "file", "--video", str(video), "--mode", "raw"]
         edge_main.build_source(edge_main.parse_args(base))                  # auto: the .ts next to the video
-        assert made == {"path": str(video), "realtime": True, "fps": None, "stamps": [0.0, 0.032, 0.064]}
-        assert "paced by the capture timestamps" in capsys.readouterr().out
+        assert made == {"path": str(video), "realtime": True, "fps": None, "stamps": [0.0, 0.032, 0.064],
+                        "planned_ts": True}                                 # stamped with the planned time (default)
+        out = capsys.readouterr().out
+        assert "paced by the capture timestamps" in out and "stamped with its planned time" in out
+        edge_main.build_source(edge_main.parse_args(base + ["--handout-ts"]))
+        assert made["stamps"] == [0.0, 0.032, 0.064] and made["planned_ts"] is False
+        assert "stamped with the time it is handed out (--handout-ts)" in capsys.readouterr().out
         edge_main.build_source(edge_main.parse_args(base + ["--fps", "30", "--no-ts"]))
         assert made["stamps"] is None and made["fps"] == 30.0
         assert "paced at 30 fps (--fps); the metadata says 25 fps" in capsys.readouterr().out

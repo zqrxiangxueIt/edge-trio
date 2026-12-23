@@ -12,7 +12,18 @@ clock spans, so a dropped record or an outage cannot inflate a duration
 record -- that is what was observed to hold during it -- so a label change
 at record t ends the old segment at t and starts the new one there.
 
-* A missed-detection hold carries the last labels on: the segment goes on.
+* A missed-detection hold carries the last labels on: the segment goes on,
+  and its time is booked as it comes (design 3.2: the hold is "still
+  there", the timers must not notice).
+* Time that was only ever held is given back when the person turns out to be
+  gone.  A hold that ends with the person seen again is real time and stays;
+  a hold that ends with the room deciding "nobody" (``empty``), with the room
+  going unknown, with a new B session or with the end of the session was
+  never confirmed by a sighting: the segment then ends at the person's LAST
+  SIGHTING and the seconds booked since then come out of the segment, the
+  usage and the dwell (2026-12-23; they used to stay in, about ``person.lost_s``
+  per departure, shown as a person who was not there).  The live figures
+  therefore drop back by up to ``person.lost_s`` at that moment.
 * When the room goes unknown the open segments end where they stand
   (``close_room``, called by the pipeline): a gap is not one segment, and the
   time in it counts for nothing (design 5.3).  A later record starts new ones.
@@ -41,7 +52,11 @@ _BUCKET = {SITTING: "sit_s", STANDING: "stand_s", UNKNOWN: "unknown_s"}
 class Segment:
     """One person, one room, constant labels.  ``duration`` is the counted
     seconds (the sum of the clamped dt), which is at most ``t_end - t_start``
-    -- shorter when records were dropped or clamped in between."""
+    -- shorter when records were dropped or clamped in between.
+
+    ``last_seen_t`` is the timeline t of the latest record that showed the
+    person and ``held_s`` the seconds booked since then without a sighting;
+    both are bookkeeping for the give-back above, not stored (``row()``)."""
 
     room: str
     person_id: int
@@ -51,6 +66,8 @@ class Segment:
     motion: str
     location: str
     duration: float = 0.0
+    last_seen_t: float = 0.0
+    held_s: float = 0.0
 
     @property
     def labels(self) -> tuple:
@@ -99,7 +116,7 @@ class Timeline:
         # A gap (the room was unknown in between) or a clock step backwards
         # ends the old segments where they stood.
         for pid in [pid for pid, seg in open_.items() if t - seg.t_end > self.offline_s or t < seg.t_end]:
-            closed.append(open_.pop(pid))
+            closed.append(self._end_unseen(open_.pop(pid), room))
 
         # 1. The interval belongs to whoever was there at the previous record
         #    (a held person included: the hold is "still there", design 3.2).
@@ -110,22 +127,47 @@ class Timeline:
             self._usage[bucket_of(seg.posture)] += dt
             dwell = True
             p = persons.get(pid)
+            if p is not None and not p.held:
+                seg.last_seen_t, seg.held_s = p.last_seen_t, 0.0    # seen: the hold, if any, was real
+            else:
+                seg.held_s += dt                                    # not seen in this interval (yet)
             if p is None or (p.posture, p.motion, p.location) != seg.labels:
+                if p is None:
+                    self._end_unseen(seg, room)                     # gone for good: back to the last sighting
                 closed.append(seg)
                 del open_[pid]                   # gone, or a label changed: new segment at t
         if dwell:
             self._dwell[room] = self._dwell.get(room, 0.0) + dt
 
-        # 2. Everybody in this record without a segment starts one.
+        # 2. Everybody in this record without a segment starts one.  A person who is
+        #    only held here (the room was unknown while they were already missing)
+        #    starts it at this record: nothing before it is claimed for them.
         for pid, p in persons.items():
             if pid not in open_:
-                open_[pid] = Segment(room, pid, t, t, p.posture, p.motion, p.location, 0.0)
+                seg = Segment(room, pid, t, t, p.posture, p.motion, p.location, 0.0)
+                seg.last_seen_t = p.last_seen_t if not p.held else t
+                open_[pid] = seg
         self._closed.extend(closed)
         return forgotten + closed
 
+    def _end_unseen(self, seg: Segment, room: str) -> Segment:
+        """The segment closes without the person having been seen again: the seconds
+        booked since their last sighting were never confirmed, so they go back and
+        the segment ends at that sighting (see the module docstring)."""
+        extra = min(seg.held_s, seg.duration)
+        if extra > 0.0:
+            seg.duration -= extra
+            self._usage[bucket_of(seg.posture)] -= extra
+            # two people held in one room each give their held seconds back while the
+            # room's dwell was counted once per record: it must not go below zero
+            self._dwell[room] = max(0.0, self._dwell.get(room, 0.0) - extra)
+        seg.t_end = max(seg.last_seen_t, seg.t_start)
+        seg.held_s = 0.0
+        return seg
+
     def close_room(self, room: str) -> list[Segment]:
         """End the room's open segments where they stand (it went unknown)."""
-        closed = list(self._open.get(room, {}).values())
+        closed = [self._end_unseen(seg, room) for seg in self._open.get(room, {}).values()]
         self._open[room] = {}
         self._closed.extend(closed)
         return closed

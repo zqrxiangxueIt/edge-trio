@@ -5,14 +5,15 @@ The subscriber is device B (the RDK X3, see b_edge/), never the PC.
     # loopback on the PC, for testing: the X3-side bridge subscribes on :5555
     python -m a_edge.edge_main --bind tcp://127.0.0.1:5555 --video videos/curl_a.mp4
 
-    # a recorded clip (design.md 7): paced by the capture timestamps in the .ts next to it
-    # (OpenCV would replay a raw .mjpg at its reported 25 fps, stretched 1.2x); --no-ts or
-    # --fps to pace it otherwise
+    # a recorded clip (design.md 7): paced by the capture timestamps in the .ts next to it, each frame
+    # stamped with its planned time from them (a_edge/sources.py; --handout-ts: the hand-out time).
+    # OpenCV would replay a raw .mjpg at its reported 25 fps, stretched 1.2x; --no-ts or --fps to pace it otherwise
     python -m a_edge.edge_main --source file --video data/clips/room1/desk_walk.mjpg --mode raw \
         --bind tcp://0.0.0.0:5555
 
-    # on the Pi (deployed by scripts/deploy_pi.sh): B connects to tcp://<pi>:5555
-    .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera --mode cascade
+    # on the Pi (deployed by scripts/deploy_pi.sh): B connects to tcp://<pi>:5555; --sample-every 2 sends
+    # every other camera frame (15 of 30 a second), which is all B's target_fps of 15 uses
+    .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera --mode raw --sample-every 2
 
     # zone detection in cascade mode: the detector looks at each --zone on its own
     .venv/bin/python -m a_edge.edge_main --bind tcp://0.0.0.0:5555 --source camera \
@@ -139,9 +140,14 @@ def build_source(args):
         if ts is not None and not ts.is_file():
             raise FileNotFoundError(f"--ts {ts}: no such file")
         src = VideoFileSource(args.video, realtime=True, fps=args.fps,
-                              stamps=read_capture_stamps(ts) if ts is not None else None)
-        how = (f"paced by the capture timestamps in {ts}" if src.stamps is not None
-               else f"paced at {src.fps:g} fps" + (" (the file's metadata)" if args.fps is None else " (--fps)"))
+                              stamps=read_capture_stamps(ts) if ts is not None else None,
+                              planned_ts=not args.handout_ts)
+        if src.stamps is not None:
+            how = (f"paced by the capture timestamps in {ts}; each frame is stamped with its planned time"
+                   f" from them" if src.planned_ts else
+                   f"paced by the capture timestamps in {ts}; each frame is stamped with the time it is handed out (--handout-ts)")
+        else:
+            how = f"paced at {src.fps:g} fps" + (" (the file's metadata)" if args.fps is None else " (--fps)")
         print(f"[edge] file source {args.video}: {how}; the metadata says {src.metadata_fps:g} fps", flush=True)
         return src
     return CameraSource(args.camera, args.width, args.height, args.fps or 30)
@@ -174,6 +180,11 @@ def build_arg_parser():
                          "there is one")
     ap.add_argument("--no-ts", dest="ts", action="store_const", const=None,
                     help="file source: never look for a .ts; the file's rate or --fps sets the pace")
+    ap.add_argument("--handout-ts", action="store_true",
+                    help="file source paced by a .ts: stamp each frame (ts_capture) with the time it is handed "
+                         "out, as every replay did until 2026-12-23, instead of its planned time from the .ts "
+                         "(the default).  The hand-out time carries the replay's own lateness (standard "
+                         "deviation about 4.5 ms), which B's throttle on the capture time is sensitive to")
     ap.add_argument("--bind", default="tcp://0.0.0.0:5555")
     ap.add_argument("--sample-every", type=int, default=1)
     ap.add_argument("--max-width", type=int, default=960)

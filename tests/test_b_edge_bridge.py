@@ -12,6 +12,7 @@ import logging
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -64,14 +65,39 @@ def test_slot_keeps_the_newest_and_counts_what_it_overwrote():
     slot.put("b")                                   # "a" was never taken
     slot.put("c")
     assert slot.dropped == 2 and slot.pending
-    assert slot.take() == "c" and not slot.pending
+    assert slot.take() == ("c", [None, None]) and not slot.pending   # the items carry no t_src here
     assert slot.take(timeout=0.01) is None
 
 
 def test_slot_take_wakes_on_put():
     slot = B.LatestSlot()
     threading.Timer(0.05, slot.put, ["x"]).start()
-    assert slot.take(timeout=2.0) == "x"
+    assert slot.take(timeout=2.0) == ("x", [])
+
+
+def test_slot_hands_out_what_was_overwritten_since_the_last_take():
+    """design.md 3.4 ``dropped_due``: the slot counts every overwrite and keeps
+    the capture time of each, for the worker to judge whether it was due; the
+    list is handed out with the next item taken and starts over."""
+    slot = B.LatestSlot()
+    t0 = time.time()
+    item = lambda t: B.FrameItem(jpeg=b"x", t_src=t0 + t)   # noqa: E731
+    slot.put(item(0.0))
+    slot.put(item(0.032))                           # overwrites the 0
+    slot.put(item(0.064))                           # overwrites the 32 ms one
+    taken, overwritten = slot.take()
+    assert taken.t_src == t0 + 0.064 and overwritten == [t0, t0 + 0.032] and slot.dropped == 2
+    slot.put(item(0.1))
+    taken, overwritten = slot.take()
+    assert taken.t_src == t0 + 0.1 and overwritten == []       # the list starts over after every take
+    slot.put(item(0.2))
+    slot.put(item(0.25))
+    taken, overwritten = slot.take()
+    assert taken.t_src == t0 + 0.25 and overwritten == [t0 + 0.2]
+    for k in range(B.LatestSlot.MAX_OVERWRITTEN + 50):      # bounded: a worker that never takes
+        slot.put(item(1.0 + k))
+    assert slot.dropped == 3 + B.LatestSlot.MAX_OVERWRITTEN + 49      # the first of them found the slot empty
+    assert len(slot.take()[1]) == B.LatestSlot.MAX_OVERWRITTEN
 
 
 def test_throttle_is_one_frame_per_target_interval_minus_tolerance():
@@ -81,8 +107,11 @@ def test_throttle_is_one_frame_per_target_interval_minus_tolerance():
     assert B.due(0.0, 2 * step, 15.0)                # 67 ms: due
     assert not B.due(0.0, 0.0640, 15.0, 0.002)       # 64.0 ms < 66.7 - 2
     assert B.due(0.0, 0.0648, 15.0, 0.002)           # 64.8 ms >= 64.7: the 2 ms the design wrote until 2026-12-23
-    assert not B.due(0.0, 0.0590, 15.0)              # 59.0 ms < 66.7 - 7
-    assert B.due(0.0, 0.0640, 15.0)                  # 64.0 ms >= 59.7: the default 7 ms (design.md 4.1)
+    assert not B.due(0.0, 0.0590, 15.0, 0.007)       # 59.0 ms < 66.7 - 7
+    assert B.due(0.0, 0.0640, 15.0, 0.007)           # 64.0 ms >= 59.7: the 7 ms of 2026-12-23 morning
+    assert not B.due(0.0, 0.0500, 15.0)              # 50.0 ms < 66.7 - 15
+    assert B.due(0.0, 0.0517, 15.0)                  # 51.7 ms >= 66.7 - 15: the default since 2026-12-23 afternoon
+    assert not B.due(0.0, 0.0365, 15.0)              # one beat of the 32 / 32 / 36 ms camera: never
     assert B.due(5.0, 1.0, 15.0)                     # the capture clock went backwards: process
     assert B.due(0.0, 0.001, 0.0)                    # no throttle
 
@@ -97,25 +126,75 @@ def emulate_throttle(stamps, target_fps, tol):
     return kept
 
 
+def rate_of(kept) -> float:
+    """Frames a second over the span of what was kept."""
+    return (len(kept) - 1) / (kept[-1] - kept[0])
+
+
+def camera_beat(n):
+    """``n`` capture times at the camera's 30 fps: the 32 / 32 / 36 ms beat of board-notes.md 1.7."""
+    beat = (0.032, 0.032, 0.036)
+    stamps, t = [], 0.0
+    for k in range(n):
+        stamps.append(t)
+        t += beat[k % 3]
+    return np.asarray(stamps)
+
+
 def test_throttle_with_the_measured_capture_beat():
     """A's capture stamps at 30 fps run in a 32 / 32 / 36 ms beat (measured
     2026-12-22, board-notes.md 1.7).  With the 2 ms the design first wrote the
     second frame comes 64 ms after the last processed one and is skipped: every
     third frame is taken (10 fps, what the bridge measured on the board).  A
-    7 ms tolerance takes every second frame (15 fps, also measured) and is the
-    default since 2026-12-23."""
-    beat = (0.032, 0.032, 0.036)
-    stamps, t = [], 0.0
-    for k in range(3000):
-        stamps.append(t)
-        t += beat[k % 3]
+    7 ms tolerance takes every second frame (15 fps, also measured), and so does
+    the 15 ms that is the default since 2026-12-23 afternoon."""
+    stamps = camera_beat(3000)
     old = emulate_throttle(stamps, 15.0, 0.002)
     default = emulate_throttle(stamps, 15.0, B.THROTTLE_TOL_S)
-    rate = lambda kept: (len(kept) - 1) / (kept[-1] - kept[0])   # noqa: E731
-    assert rate(old) == pytest.approx(10.0, abs=0.1)
-    assert B.THROTTLE_TOL_S == 0.007                 # design.md 4.1 as revised on 2026-12-23
-    assert rate(default) == pytest.approx(15.0, abs=0.1)
-    assert rate(emulate_throttle([i / 30.0 for i in range(3000)], 15.0, B.THROTTLE_TOL_S)) == pytest.approx(15.0, abs=0.1)
+    assert rate_of(old) == pytest.approx(10.0, abs=0.1)
+    assert B.THROTTLE_TOL_S == 0.015                # design.md 4.1 as revised on 2026-12-23
+    assert rate_of(default) == pytest.approx(15.0, abs=0.1)
+    assert rate_of(emulate_throttle(stamps, 15.0, 0.007)) == pytest.approx(15.0, abs=0.1)
+    assert rate_of(emulate_throttle(np.arange(3000) / 30.0, 15.0, B.THROTTLE_TOL_S)) == pytest.approx(15.0, abs=0.1)
+
+
+def test_throttle_on_the_recorded_capture_stamps_of_desk_walk():
+    """The kernel's own capture stamps of desk_walk (tests/fixtures/desk_walk_capture.ts,
+    9000 frames) carry no replay jitter: B's throttle takes every second frame,
+    15.00 frames a second, with either tolerance.  What took the baseline replay to
+    13.6 was the jitter the replay added to these stamps, not the stamps (docs/
+    benchmarks.md; a replay now stamps the planned time, a_edge/sources.py)."""
+    from a_edge.sources import read_capture_stamps
+    stamps = read_capture_stamps(Path(__file__).resolve().parent / "fixtures" / "desk_walk_capture.ts")
+    assert len(stamps) == 9000
+    for tol in (0.007, B.THROTTLE_TOL_S):
+        kept = emulate_throttle(stamps, 15.0, tol)
+        assert rate_of(kept) == pytest.approx(15.0, abs=0.01)
+        gaps = Counter(np.diff(np.searchsorted(stamps, kept)).tolist())
+        assert gaps == {2: 4499, 1: 1}              # one frame one beat after another: the 144 ms hole's edge
+    assert rate_of(emulate_throttle(stamps, 15.0, 0.002)) == pytest.approx(10.0, abs=0.1)   # the 2 ms of the design
+
+
+def test_throttle_holds_15_fps_on_the_measured_beat_with_white_noise():
+    """The same beat with white noise of 5 ms standard deviation on every stamp
+    -- A's ``ts_capture`` is taken after the frame is read out, so it carries
+    that much jitter (4.55 ms measured on the replay of desk_walk,
+    research-传输.md).  With 7 ms that jitter alone takes the worker to 13.6 fps
+    (the baseline replay measured 13.6); with the 15 ms default it stays at
+    14.8 fps or more on every seed.  The price, on this noise: some pairs one
+    beat apart (32-36 ms) are both taken (12-29 in 300 s; 20 ms would take
+    119-184), which is why the tolerance stops at 15 ms."""
+    stamps = camera_beat(9000)                      # the length of desk_walk: 300 s
+    ones = []
+    for seed in range(100):
+        noisy = stamps + np.random.default_rng(seed).normal(0.0, 0.005, len(stamps))
+        kept = emulate_throttle(noisy, 15.0, B.THROTTLE_TOL_S)
+        assert rate_of(kept) >= 14.8, f"seed {seed}"
+        ones.append(int((np.diff(np.searchsorted(noisy, np.asarray(kept))) == 1).sum()))
+    assert max(ones) <= 40
+    seven = [rate_of(emulate_throttle(stamps + np.random.default_rng(s).normal(0.0, 0.005, len(stamps)), 15.0, 0.007))
+             for s in range(20)]
+    assert max(seven) < 14.8                        # the tolerance this replaces does not hold the rate
 
 
 def test_empty_throttle_one_per_interval_and_first_after_a_person_at_once():
@@ -209,18 +288,20 @@ def test_room_stats_window():
     st = B.RoomStats(window_s=10.0)
     snap = st.snapshot()
     assert snap["fps"] == 0.0 and snap["ms_p50"]["total"] is None and snap["frames"] == 0
+    assert snap["frames_with_person"] == 0
     st.start()
     t0 = time.monotonic()
     for i in range(20):
         st.note_rx(1024)
-        st.note_frame({"dec": 9.0, "pipe": 3.0, "body": 16.0, "post": 1.0, "total": 30.0 + i})
+        st.note_frame({"dec": 9.0, "pipe": 3.0, "body": 16.0, "post": 1.0, "total": 30.0 + i}, with_person=i % 4 != 0)
     snap = st.snapshot(t0 + 2.0)
     assert snap["frames"] == 20 and snap["fps"] == pytest.approx(10.0, abs=0.01)   # 20 frames in the 2 s since start
+    assert snap["frames_with_person"] == 15                                    # every fourth frame was empty
     assert snap["rx_kb_per_s"] == pytest.approx(10.0, abs=0.01)                     # 20 KB in 2 s
     assert snap["ms_p50"] == {"dec": 9.0, "pipe": 3.0, "body": 16.0, "post": 1.0, "total": 39.5}
     assert snap["ms_p95"]["total"] == pytest.approx(48.05, abs=0.1)
     snap = st.snapshot(t0 + 60.0)                     # everything has left the window
-    assert snap["frames"] == 0 and snap["fps"] == 0.0 and snap["rx_kb_per_s"] == 0.0
+    assert snap["frames"] == 0 and snap["fps"] == 0.0 and snap["rx_kb_per_s"] == 0.0 and snap["frames_with_person"] == 0
 
 
 def test_cpu_meter_reads_proc_stat():
@@ -561,7 +642,7 @@ def test_receiver_puts_the_latest_frame_in_the_slot_and_skips_junk():
     src.close()
     assert not rx.is_alive()
     assert stats.bad_frames >= 1                             # the malformed header was counted, not fatal
-    item = slot.take(timeout=0.1)
+    item, _ = slot.take(timeout=0.1)
     assert item is not None and item.header.mode == "raw" and item.jpeg[:2] == b"\xff\xd8"
     assert item.nbytes == sum(len(p) for p in P.encode_frame(item.header, item.jpeg))   # header + JPEG + topic
     assert item.t_src == item.header.ts_capture and item.t_capture is None and item.bgr is None
@@ -671,10 +752,10 @@ def test_camera_thread_reads_raw_jpeg_and_reopens_after_failures(fake_camera, ca
     assert "camera read failed, retrying" in caplog.text and "camera reopened (no frame for" in caplog.text
     items = []
     while True:
-        item = slot.take(timeout=0.05)
-        if item is None:
+        taken = slot.take(timeout=0.05)
+        if taken is None:
             break
-        items.append(item)
+        items.append(taken[0])
     assert items and all(i.jpeg is not None and i.bgr is None for i in items)
     assert all(i.t_capture == i.t_src and i.nbytes == len(i.jpeg) for i in items)
     assert stats.snapshot()["rx_kb_per_s"] > 0
@@ -693,7 +774,7 @@ def test_camera_thread_retries_a_camera_that_does_not_open(fake_camera, caplog):
     assert cam.opens == 1 and cam.last_error is None
     assert "cannot open camera /dev/video8; retrying in 0.1 s" in caplog.text
     assert "rx_kb_per_s will read 0" in caplog.text
-    item = slot.take(timeout=0.1)
+    item, _ = slot.take(timeout=0.1)
     assert item is not None and item.bgr is not None and item.jpeg is None and item.nbytes is None
 
 
@@ -921,11 +1002,16 @@ def test_control_status_reflects_a_room_at_work(fake_a):
         assert h.state.aclock.measure() and h.state.aclock.off_ab() == first     # measured again, same value
         for seq in (1, 2, 3):
             worker.slot.put(room1_item(seq=seq))
-            worker._process(worker.slot.take(), h.state.config())
+            worker._process(worker.slot.take()[0], h.state.config())
         st = h.ask(P.StatusRequest()).status
         assert st.rooms["room1"].seq == 3 and st.rooms["room1"].fps > 0.0
         assert st.rooms["room1"].ms_p50["body"] == 16.0 and st.rooms["room1"].ms_p50["total"] > 0
         assert st.rooms["room1"].rx_kb_per_s == 0.0      # rx is noted by the receiver, not by the worker
+        # the window's counts (design.md 3.4): three frames processed, each with the block the stand-in BPU sees
+        assert (st.rooms["room1"].frames, st.rooms["room1"].frames_with_person) == (3, 3)
+        assert (st.rooms["room1"].dropped, st.rooms["room1"].dropped_due) == (0, 0)
+        assert (st.rooms["room2"].frames, st.rooms["room2"].frames_with_person, st.rooms["room2"].dropped_due) \
+            == (0, 0, 0)                                 # a room without a worker: zeros, not null
         assert st.off_ab == pytest.approx(-0.75, abs=0.05) and st.off_ab_age_s is not None and st.off_ab_age_s < 5.0
         assert st.a_reachable is True and st.a_mode is None
         assert st.rooms["room2"].seq == 0 and st.rooms["room2"].producer == "bpu"
@@ -1280,19 +1366,56 @@ def test_stop_all_stops_the_servers_even_if_a_thread_does_not_end():
 
 def test_status_dropped_counts_the_frames_overwritten_in_the_slot():
     """Review 2026-12-23: design.md 3.4's ``dropped`` is the frames the worker was too
-    busy to take; they used to be counted in the slot and never read."""
+    busy to take; they used to be counted in the slot and never read.  ``dropped_due``
+    is the part of it that was due (here: nothing was judged yet, so none)."""
     worker, state, _ = make_worker("room2")
     for _ in range(5):
         worker.slot.put(room2_item())                             # nobody takes them: four are overwritten
     worker.stats.dropped = 2                                      # ... and two the BPU was down for
+    worker.stats.dropped_due = 2                                  # those were due
     state.workers = {"room2": worker}
     st = state.status().status
     assert worker.slot.dropped == 4 and st.rooms["room2"].dropped == 6
+    assert st.rooms["room2"].dropped_due == 2
+
+
+def test_status_dropped_splits_overwritten_frames_into_due_and_the_rest():
+    """design.md 3.4, 2026-12-23: a 30 fps source at 15 fps target.  The worker is
+    busy with the frame captured at 0 while the frames at 32, 64, 96 and 128 ms
+    arrive; it takes the one at 160.  Overwritten: 32, 64, 96, 128 (dropped 4).
+    Due among them, judged as a worker that kept up would have: 64 and 128 (64 is
+    64 ms after 0; 96 is 32 ms after 64; 128 is 64 ms after 64) -- so two frames
+    of work were lost, and that is ``dropped_due``."""
+    state = state_with(P.BConfig(target_fps={"room1": 15.0, "room2": 15.0}))
+    worker, _, pub = make_worker("room2", state=state)
+    state.workers = {"room2": worker}
+    t0 = time.time() + 10.0                                       # in the future: nothing is due by wall clock
+    real = worker._process
+
+    def busy(item, cfg):
+        time.sleep(0.25)                                          # 0 -> 250 ms: everything up to 160 is overwritten
+        real(item, cfg)
+
+    worker._process = busy
+
+    def feed(slot):
+        for t in (0.0, 0.032, 0.064, 0.096, 0.128, 0.160):
+            item = room2_item()
+            item.t_src = item.t_capture = t0 + t
+            slot.put(item)
+            time.sleep(0.03)
+
+    run_worker(worker, feed, seconds=0.5)
+    assert [round(r.t_cap - t0, 3) for r in obs_records(pub)] == [0.0, 0.16]   # the first and the last: 160 is
+    assert worker.slot.dropped == 4 and worker.stats.dropped == 0              # due against the processed 0
+    assert worker.dropped_due == 2
+    st = state.status().status
+    assert (st.rooms["room2"].dropped, st.rooms["room2"].dropped_due) == (4, 2)
 
 
 def test_status_dropped_grows_when_the_worker_is_too_slow(fake_camera):
     """A worker that takes 0.2 s a frame while 30 frames a second arrive: the frames it
-    never got to show in ``status`` (they used not to)."""
+    never got to show in ``status`` (they used not to), and most of them were due."""
     worker, state, _ = make_worker("room2")
     real = worker._process
 
@@ -1313,6 +1436,10 @@ def test_status_dropped_grows_when_the_worker_is_too_slow(fake_camera):
     st = state.status().status
     assert worker.stats.snapshot()["frames"] <= 8                  # about a frame every 0.2 s
     assert st.rooms["room2"].dropped == worker.slot.dropped and st.rooms["room2"].dropped >= 15
+    # at 30 fps in and one frame processed every 200 ms, five are overwritten between two processed
+    # frames, and a worker that kept up would have taken two of them (66 and 133 ms after the last
+    # processed one); the other three were never going to be processed
+    assert 0.3 * st.rooms["room2"].dropped <= st.rooms["room2"].dropped_due <= 0.55 * st.rooms["room2"].dropped
 
 
 # ------------------------------------------------------------------- misc --
@@ -1332,7 +1459,10 @@ def test_control_endpoint_and_camera_settings(monkeypatch):
                                          "--thumbs"]))
     assert cfg.target_fps == {"room1": 10.0, "room2": 10.0} and cfg.kps_conf_min == 0.3
     assert cfg.max_persons == 3 and cfg.thumbs is True
-    assert B.parse_args([]).throttle_tol == 0.007 and B.parse_args(["--throttle-tol", "0.002"]).throttle_tol == 0.002
+    assert B.parse_args([]).throttle_tol == 0.015 and B.parse_args(["--throttle-tol", "0.007"]).throttle_tol == 0.007
+    assert B.parse_args([]).kps_conf_min is None                     # the protocol's default, in one place
+    assert B.initial_config(B.parse_args([])).kps_conf_min == P.KPS_CONF_MIN_DEFAULT == 0.40
+    assert B.initial_config(B.parse_args(["--kps-conf-min", "0.25"])).kps_conf_min == 0.25   # the value until 2026-12-23
     with pytest.raises(P.ProtocolError):
         B.initial_config(B.parse_args(["--target-fps", "0"]))     # the same checks as set_config
 

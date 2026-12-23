@@ -37,7 +37,8 @@ What on() does on the boards
        This is its own call because the start command's text contains the very pattern
        pkill looks for (board-notes.md 1.6).
     2. A (Raspberry Pi):  cd <pi_dir> && <pi_python> -m a_edge.edge_main --source camera
-                           --mode raw --bind tcp://0.0.0.0:5555       (design 0: raw, no gate)
+                           --mode raw --bind tcp://0.0.0.0:5555 --sample-every 2
+                           (design 0: raw, no gate; every other camera frame since 2026-12-23)
     3. B (RDK X3):        cd <x3_dir> && python3 -m b_edge.bridge_main --pi-stream <pi_stream>
     4. Wait (``startup_timeout_s``, 60 s; what is still missing is logged every 10 s) for
        B's ``status`` to say: running, A reachable, a frame from A has arrived, room2's
@@ -96,7 +97,9 @@ B_PATTERN = "b_edge[.]bridge_main"
 BPU_SERVER = "bpu_server"                 # the bridge's children: by exact name, as bpu.py suggests
 A_PORTS = "5555|5556"                     # design 3.5: A's frame PUB and control REP
 B_PORTS = "5557|5558"                     # design 3.5: B's record PUB and control REP
-A_START_ARGS = ("--source", "camera", "--mode", "raw", "--bind", "tcp://0.0.0.0:5555")   # design 0
+A_START_ARGS = ("--source", "camera", "--mode", "raw", "--bind", "tcp://0.0.0.0:5555",    # design 0
+                "--sample-every", "2")   # every other camera frame: 15 of 30 a second, all B's target_fps of 15
+                                         # uses (design.md 4.1), so half the bytes on the A -> B hop (2026-12-23)
 A_PIDFILE, A_LOG = "edge.pid", "edge.log"
 B_PIDFILE, B_LOG = "bridge.pid", "bridge.log"
 B_EXE = "b_edge/bpu_server/bpu_server"    # design 4.3: checked before B is started
@@ -340,9 +343,16 @@ def _alive(d: str, pidfile: str, key: str, log: str) -> str:
 
 
 def start_a_script(directory: str, python: str, extra=(), settle_s: float = SETTLE_S) -> str:
-    """A: start the streamer in raw mode on 0.0.0.0:5555 and say RUNNING / FAILED."""
+    """A: start the streamer in raw mode on 0.0.0.0:5555, every other camera frame
+    (A_START_ARGS), and say RUNNING / FAILED.  ``--sample-every`` in ``extra``
+    replaces that default (one value on the command line, not two)."""
     d = q_dir(directory)
-    argv = [python, "-m", "a_edge.edge_main", *A_START_ARGS, *extra]
+    start = list(A_START_ARGS)
+    extra_s = [str(a) for a in extra]
+    if "--sample-every" in extra_s or any(a.startswith("--sample-every=") for a in extra_s):
+        at = start.index("--sample-every")
+        del start[at:at + 2]
+    argv = [python, "-m", "a_edge.edge_main", *start, *extra]
     return (f'[ -d {d} ] || {{ echo "streamer=FAILED"; echo "no directory {remote_dir(directory)}"; exit 1; }}\n'
             + _launch(directory, A_PIDFILE, A_LOG, argv)
             + f"sleep {settle_s}\n"

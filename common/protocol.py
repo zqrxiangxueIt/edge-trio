@@ -1139,6 +1139,13 @@ class ConfigPatch:
         return _config_json(self)
 
 
+KPS_CONF_MIN_DEFAULT = 0.40   # B's kps_conf_min (design.md 3.2, 3.4).  Chosen by the posture agreement between
+                              # BPU and GPU keypoints on the desk_walk still sets, not by the pass rate of
+                              # 关键点对 GPU (design.md 4.7, 2026-12-23; the numbers of 0.25 and 0.40 side by
+                              # side are there).  The old rule rewards the lowest threshold: that gate counts
+                              # an invisible point as a miss, so lowering the threshold can only raise it.
+
+
 @dataclass
 class BConfig:
     """B's complete runtime config: the set_config reply and status.config.
@@ -1156,7 +1163,7 @@ class BConfig:
     frame_long_side: int = 640
     crop_long_side: int = 320
     crop_pad_frac: float = 0.25
-    kps_conf_min: float = 0.25
+    kps_conf_min: float = KPS_CONF_MIN_DEFAULT
     extra: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -1549,7 +1556,16 @@ class RoomStatus:
     """status.rooms.<room> (design.md 3.4).  ``room`` is the key it sits under.
     ``a_last_frame_age_s`` exists for room1 only (null: A never sent a frame).
     ``ms_p50`` / ``ms_p95`` have the stages of obs.b_ms (dec, pipe, body, post,
-    total), each null when there is nothing to take a percentile of."""
+    total), each null when there is nothing to take a percentile of.
+
+    Since 2026-12-23 (design.md 3.4): ``dropped`` is every frame that was
+    overwritten in the slot or lost while the BPU was down; ``dropped_due`` is
+    the part of it that the throttle would have let through -- the frames a
+    worker that kept up would have processed, so the overload signal.
+    ``frames`` and ``frames_with_person`` are the frames the worker processed in
+    the window and how many of them showed a person (records are not a fair
+    sample: an empty record goes out at most ``empty_fps`` times a second).
+    The three are null when the bridge that answered does not send them."""
     room: str
     producer: str
     fps: float
@@ -1560,12 +1576,22 @@ class RoomStatus:
     ms_p95: dict
     a_last_frame_age_s: Optional[float] = None
     extra: dict = field(default_factory=dict)
+    dropped_due: Optional[int] = None
+    frames: Optional[int] = None
+    frames_with_person: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.room = _room(self.room)
         self.producer = _str(self.producer, "rooms.producer", SETTABLE_PRODUCERS)
         self.fps = _num(self.fps, "rooms.fps", lo=0.0)
         self.dropped = _int(self.dropped, "rooms.dropped", lo=0)
+        for name in ("dropped_due", "frames", "frames_with_person"):
+            if getattr(self, name) is not None:
+                setattr(self, name, _int(getattr(self, name), f"rooms.{name}", lo=0))
+        if self.dropped_due is not None and self.dropped_due > self.dropped:
+            raise ProtocolError("rooms.dropped_due: more due frames lost than frames dropped")
+        if self.frames is not None and self.frames_with_person is not None and self.frames_with_person > self.frames:
+            raise ProtocolError("rooms.frames_with_person: more frames with a person than frames processed")
         self.seq = _int(self.seq, "rooms.seq", lo=0)
         self.rx_kb_per_s = _num(self.rx_kb_per_s, "rooms.rx_kb_per_s", lo=0.0)
         self.ms_p50 = _stages(self.ms_p50, "rooms.ms_p50")
@@ -1588,12 +1614,19 @@ class RoomStatus:
         return cls(room=room, producer=_get(d, "producer"), fps=_get(d, "fps"),
                    dropped=_get(d, "dropped"), seq=_get(d, "seq"), rx_kb_per_s=_get(d, "rx_kb_per_s"),
                    ms_p50=_get(d, "ms_p50"), ms_p95=_get(d, "ms_p95"),
-                   a_last_frame_age_s=age, extra=_rest(d, _keys(cls), f"rooms.{room}"))
+                   a_last_frame_age_s=age,
+                   dropped_due=d.get("dropped_due"), frames=d.get("frames"),      # absent on an older bridge
+                   frames_with_person=d.get("frames_with_person"), extra=_rest(d, _keys(cls), f"rooms.{room}"))
 
     def to_json(self) -> dict:
         self.__post_init__()
         d = {"producer": self.producer, "fps": self.fps, "dropped": self.dropped,
              "seq": self.seq, "rx_kb_per_s": self.rx_kb_per_s}
+        # the fields of 2026-12-23 are left out when a bridge did not send them: a decoded
+        # reply then encodes to what it was
+        for name in ("dropped_due", "frames", "frames_with_person"):
+            if getattr(self, name) is not None:
+                d[name] = getattr(self, name)
         if self.room == "room1":
             d["a_last_frame_age_s"] = self.a_last_frame_age_s
         d["ms_p50"] = _ms_json(self.ms_p50)

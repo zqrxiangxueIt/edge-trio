@@ -81,14 +81,15 @@ def test_sitting_past_the_threshold_raises_prolonged_sit_once():
     snap = pipe.snapshot()
     (ev,) = sit_events(snap)
     assert ev["room"] == "room1" and ev["person_id"] == 1
-    assert ev["t"] == pytest.approx(T0 + 61.0, abs=0.2)            # 1 s posture hold + sit.min_s
-    assert ev["t_start"] == pytest.approx(T0 + 1.0, abs=0.2) and ev["t_end"] is None   # still sitting
+    # the first label confirms after posture.first_s (0.3 s; it was the 1 s hold before 2026-12-23)
+    assert ev["t"] == pytest.approx(T0 + 60.3, abs=0.2)            # 0.3 s to the label + sit.min_s
+    assert ev["t_start"] == pytest.approx(T0 + 0.3, abs=0.15) and ev["t_end"] is None   # still sitting
     assert ev["confidence"] == pytest.approx(0.9) and ev["data"]["sit_s"] == pytest.approx(60.0, abs=0.2)
     (alert,) = snap["sit_alerts"]
     assert alert["t_fired"] == pytest.approx(ev["t"]) and alert["sit_s_at_fire"] == pytest.approx(60.0, abs=0.2)
-    assert alert["min_s"] == 60.0 and alert["sit_s"] == pytest.approx(64.0, abs=0.2)
-    assert person(snap)["sit_s"] == pytest.approx(64.0, abs=0.2) and person(snap)["sit_break_s"] is None
-    assert snap["usage"]["sit_s"] == pytest.approx(64.0, abs=0.2) and snap["usage"]["dwell_s"] == {"room1": 65.0}
+    assert alert["min_s"] == 60.0 and alert["sit_s"] == pytest.approx(64.7, abs=0.2)
+    assert person(snap)["sit_s"] == pytest.approx(64.7, abs=0.2) and person(snap)["sit_break_s"] is None
+    assert snap["usage"]["sit_s"] == pytest.approx(64.7, abs=0.2) and snap["usage"]["dwell_s"] == {"room1": 65.0}
 
 
 def test_the_default_threshold_is_1800_s_and_it_is_a_config_key():
@@ -108,21 +109,61 @@ def test_standing_up_clears_the_clock_and_ends_the_alert():
     (ev,) = sit_events(snap)
     assert ev["t_end"] == pytest.approx(T0 + 71.0, abs=0.3)          # the sit ended when they stood up
     u = snap["usage"]
-    assert u["sit_s"] == pytest.approx(70.0, abs=0.5) and u["stand_s"] > 20.0
+    assert u["sit_s"] == pytest.approx(70.7, abs=0.4) and u["stand_s"] > 20.0   # 0.3 s to the label, 1 s lag at the end
 
 
-def test_a_break_shorter_than_sit_break_s_does_not_count():
+def test_a_break_shorter_than_sit_break_s_neither_counts_nor_clears():
+    """10 s up, under sit.break_s: the timer stops where it was (2026-12-23; it used to run
+    on through the break) and goes on from there -- one sit, one alert, once 60 s have
+    actually been sat."""
     pipe = make()
     play(pipe, stream(), T0, 30.0, so.SIT)
     play(pipe, stream(), T0 + 30.0, 10.0, so.STAND)                  # 10 s up: under sit.break_s (20)
     during = person(pipe.snapshot())
-    assert during["sit_s"] >= 30.0 and during["sit_alert"] is None    # the clock ran on through it
+    assert during["sit_s"] == pytest.approx(30.7, abs=0.2) and during["sit_alert"] is None   # stopped, kept
+    assert during["sit_break_s"] == pytest.approx(9.0, abs=0.2)
     play(pipe, stream(), T0 + 40.0, 35.0, so.SIT)
     snap = pipe.snapshot()
     (ev,) = sit_events(snap)                                          # one sit, one alert
-    assert ev["t"] == pytest.approx(T0 + 61.0, abs=0.3)              # counted from the first sit-down
-    assert person(snap)["sit_s"] == pytest.approx(74.0, abs=0.3) and snap["sit_alerts"]
+    assert ev["t"] == pytest.approx(T0 + 70.3, abs=0.4)              # 30.7 + 1 s to the label + 29.3 sat
+    assert ev["t_start"] == pytest.approx(T0 + 0.3, abs=0.15)        # the original sit
+    assert person(snap)["sit_s"] == pytest.approx(64.7, abs=0.3) and snap["sit_alerts"]
     assert snap["usage"]["stand_s"] == pytest.approx(10.0, abs=0.5)   # the break is standing time
+
+
+def test_a_person_back_under_a_new_id_after_a_miss_keeps_the_sit_timer():
+    """B's tracker forgets a person after 2 s, person.lost_s is 5: after a 3 s missed
+    detection the person is back under a new id and the PC continues them onto the old
+    track (optimization-plan item 6).  Before: the timer was cleared at 2 s and a 70 s sit
+    never reached 60 (measured on the desk_walk replay)."""
+    pipe = make()
+    play(pipe, stream(), T0, 30.0, so.SIT)
+    play_empty(pipe, stream(), T0 + 30.0, 3.0)                      # 3 s of empties at 15/s: a 3 s miss
+    held = person(pipe.snapshot())
+    assert held["held"] is True and held["sit_s"] == pytest.approx(32.7, abs=0.2)   # the hold is sat time
+    play(pipe, stream(), T0 + 33.0, 40.0, so.SIT)                   # back under B's next id (2)
+    p = person(pipe.snapshot())
+    assert p["id"] == 1 and p["held"] is False                       # the same track to the pipeline
+    assert p["first_seen_t"] == pytest.approx(T0) and p["posture"] == "sitting"
+    (ev,) = sit_events(pipe.snapshot())
+    assert ev["t"] == pytest.approx(T0 + 60.3, abs=0.3) and ev["person_id"] == 1    # as if nothing had happened
+
+
+def test_records_lost_in_transit_do_not_hand_the_interval_to_the_last_frame():
+    """A one-frame label flip just before records that never arrived must not own the time after
+    it: the pipeline tells the room the records were lost (a gap in seq) and the labels treat the
+    interval like a hold; the time itself still counts (design 6)."""
+    pipe = make(**{"sit.min_s": 100.0})
+    play(pipe, stream(), T0, 30.0, so.SIT)
+    st = stream()
+    so.feed(pipe, st.record(T0 + 30.1, [so.STAND]))                 # one standing frame
+    for _ in range(30):
+        st.lost()                                                    # 2 s of records the PC never got
+    so.feed(pipe, st.record(T0 + 32.1, [so.STAND]))
+    p = person(pipe.snapshot())
+    assert p["posture"] == "sitting" and p["posture_raw"] == "standing"
+    assert p["sit_s"] == pytest.approx(29.7 + 0.07 + 2.0, abs=0.2)  # the clamped 2 s counts, as the confirmed label's
+    assert pipe.snapshot()["link"]["rooms"]["room1"]["dropped"] == 30
 
 
 def test_a_long_break_starts_a_new_sit():
@@ -159,8 +200,8 @@ def test_dropped_records_are_counted_by_seq_and_cost_no_time():
     assert link["dropped"] == 240 and link["records"] == 721            # 961 sent, every 4th lost
     assert link["fps"] == pytest.approx(11.25, abs=0.3) and link["a_dropped"] == 240
     (ev,) = sit_events(pipe.snapshot())
-    assert ev["t"] == pytest.approx(T0 + 61.0, abs=0.3)              # the same instant: dt carries the gaps
-    assert pipe.snapshot()["usage"]["sit_s"] == pytest.approx(63.0, abs=0.3)   # and no time is lost
+    assert ev["t"] == pytest.approx(T0 + 60.3, abs=0.3)              # the same instant: dt carries the gaps
+    assert pipe.snapshot()["usage"]["sit_s"] == pytest.approx(63.7, abs=0.3)   # and no time is lost
 
 
 def test_link_statistics_and_the_end_to_end_delay():
@@ -191,30 +232,35 @@ def test_empty_records_shorter_than_person_lost_s_are_a_missed_detection():
     snap = pipe.snapshot()
     p = person(snap)
     assert p["held"] is False and p["sit_s"] >= 32.0                 # the same sit goes on
-    assert snap["usage"]["sit_s"] == pytest.approx(32.0, abs=0.1)   # the 1 s hold counted as sitting
+    assert snap["usage"]["sit_s"] == pytest.approx(32.7, abs=0.1)   # the 1 s hold counted as sitting
 
 
 def test_empty_records_for_person_lost_s_mean_nobody_and_clear_the_clock():
     pipe = make(**{"sit.min_s": 100.0})
     play(pipe, stream(), T0, 30.0, so.SIT)
-    play_empty(pipe, stream(), T0 + 30.0, 2.1)                      # 2.1 s: over person.lost_s (2.0)
+    play_empty(pipe, stream(), T0 + 30.0, 5.1)                      # 5.1 s: over person.lost_s (5.0)
     snap = pipe.snapshot()
     room = snap["rooms"]["room1"]
     assert room["occupancy"] == "empty" and room["state"] == "empty" and room["persons"] == []
-    assert snap["usage"]["sit_s"] == pytest.approx(31.0, abs=0.15)    # the 2 s hold, then it stopped
-    play(pipe, stream(), T0 + 32.1, 3.0, so.SIT)                     # back: a new sit from zero
+    # the hold was booked while it lasted and is given back when the person is gone for good
+    # (2026-12-23): the usage is what it was at the last sighting
+    assert snap["usage"]["sit_s"] == pytest.approx(29.7, abs=0.15)
+    assert snap["usage"]["dwell_s"] == {"room1": pytest.approx(30.0, abs=0.15)}
+    play(pipe, stream(), T0 + 35.1, 3.0, so.SIT)                     # back: a new sit from zero
     p = person(pipe.snapshot())
-    assert p["sit_s"] < 2.5 and p["sit_alert"] is None
+    assert p["sit_s"] < 3.0 and p["sit_alert"] is None
 
 
-def test_a_keepalive_cadence_of_empties_reads_as_nobody_after_two():
-    """design 3.2's known limitation: at one record a second, two empty records
-    are already person.lost_s of not seeing anyone."""
+def test_a_keepalive_cadence_of_empties_reads_as_nobody_after_five():
+    """design 3.2's known limitation, counted in fives since person.lost_s went from 2 s to
+    5 s (2026-12-23): at one record a second, five empty records are person.lost_s of not
+    seeing anyone."""
     pipe = make()
     play(pipe, stream(), T0, 3.0, so.STAND)
-    so.feed(pipe, stream().record(T0 + 4.0, []))
-    assert pipe.snapshot()["rooms"]["room1"]["occupancy"] == "hold"
-    so.feed(pipe, stream().record(T0 + 5.0, []))
+    for t in (4.0, 5.0, 6.0, 7.0):
+        so.feed(pipe, stream().record(T0 + t, []))
+        assert pipe.snapshot()["rooms"]["room1"]["occupancy"] == "hold"
+    so.feed(pipe, stream().record(T0 + 8.0, []))
     assert pipe.snapshot()["rooms"]["room1"]["occupancy"] == "empty"
 
 
@@ -236,7 +282,7 @@ def test_a_silent_room_is_unknown_not_empty_and_pauses_the_clock():
     assert len(room["persons"]) == 1 and room["since_record_s"] == pytest.approx(3.1)
     assert room["persons"][0]["sit_s"] == pytest.approx(sat)          # frozen, not cleared
     assert room["persons"][0]["sit_alert"] is None
-    assert snap["sit_alerts"] == [] and snap["usage"]["sit_s"] == pytest.approx(29.0, abs=0.2)
+    assert snap["sit_alerts"] == [] and snap["usage"]["sit_s"] == pytest.approx(29.7, abs=0.2)
     play(pipe, stream(), T0 + 35.0, 5.0, so.SIT)                      # back after 5 s, sitting 5 more
     p = person(pipe.snapshot())
     assert p["sit_s"] == pytest.approx(sat + 5.0, abs=0.1)             # the 5 s of silence counted for nothing
@@ -269,7 +315,7 @@ def test_a_new_b_session_clears_everything_and_opens_a_new_history_row():
             st = stream()
             play(pipe, st, T0, 30.0, so.SIT, lost=lambda i: i % 10 == 9)
             before = pipe.snapshot()
-            assert before["session"] == so.SESSION and before["usage"]["sit_s"] == pytest.approx(29.0, abs=0.2)
+            assert before["session"] == so.SESSION and before["usage"]["sit_s"] == pytest.approx(29.7, abs=0.2)
             st2 = so.Stream("room1", session=so.SESSION_2, a_seq0=1)   # B restarted: seq starts over
             so.feed(pipe, st2.record(T0 + 31.0, [so.SIT]))
             snap = pipe.snapshot()
@@ -371,7 +417,7 @@ def test_a_null_t_cap_runs_the_room_on_the_receive_clock_and_says_so():
     assert snap["link"]["rooms"]["room1"]["e2e_p50_s"] is None
     assert snap["link"]["rooms"]["room2"]["e2e_p50_s"] == pytest.approx(0.04)
     assert r1["state"] == "present" and person(snap)["posture"] == "standing"   # the labels are unaffected
-    assert snap["usage"]["stand_s"] == pytest.approx(1.0, abs=0.1) and snap["usage"]["sit_s"] == pytest.approx(1.0, abs=0.1)
+    assert snap["usage"]["stand_s"] == pytest.approx(1.7, abs=0.15) and snap["usage"]["sit_s"] == pytest.approx(1.7, abs=0.15)
 
 
 def test_without_a_measured_offset_nothing_is_synchronised_and_nothing_is_zero():
@@ -486,7 +532,7 @@ def test_config_changes_apply_while_running():
     assert cfg["sit.min_s"] == 5.0 and pipe.snapshot()["config"]["sit.break_s"] == 3.0
     play(pipe, stream(), T0 + 8.0, 1.0, so.SIT)
     (ev,) = sit_events(pipe.snapshot())                # already past the new 5 s: the next record alerts
-    assert ev["t"] == pytest.approx(T0 + 8.0) and ev["data"]["sit_s"] == pytest.approx(7.0, abs=0.1)
+    assert ev["t"] == pytest.approx(T0 + 8.0) and ev["data"]["sit_s"] == pytest.approx(7.7, abs=0.1)
     with pytest.raises(ValueError):
         pipe.set_config({"sit.min": 5})                               # a misspelled key
     with pytest.raises(ValueError):
@@ -535,7 +581,7 @@ def test_history_is_written_when_the_session_ends():
             assert s["ended_at"] == pytest.approx(T0 + 105.04)
             (ev,) = db.events(s["id"])
             assert ev["type"] == "prolonged_sit" and ev["room"] == "room1"
-            assert ev["t_start"] == pytest.approx(T0 + 1.0, abs=0.2) and ev["t_end"] == pytest.approx(T0 + 71.0, abs=0.3)
+            assert ev["t_start"] == pytest.approx(T0 + 0.3, abs=0.15) and ev["t_end"] == pytest.approx(T0 + 71.0, abs=0.3)
             segs = db.segments(s["id"])
             postures = [x["posture"] for x in segs]
             assert postures[0] == "unknown"                              # the first second: posture unknown
@@ -544,8 +590,9 @@ def test_history_is_written_when_the_session_ends():
             assert all(a["t_end"] == pytest.approx(b["t_start"]) for a, b in zip(segs, segs[1:]))
             assert segs[-1]["t_end"] == pytest.approx(T0 + 105.0)          # the last record
             u = db.usage(s["id"])
-            # the label lags the body by its hold: sitting 1.0-71.0 and 96.0-105.0, standing in between
-            assert u["sit_s"] == pytest.approx(79.0, abs=0.5) and u["stand_s"] == pytest.approx(25.0, abs=0.5)
+            # the first label confirms after 0.3 s and lags the body by its hold afterwards:
+            # sitting 0.3-71.0 and 96.0-105.0, standing in between
+            assert u["sit_s"] == pytest.approx(79.7, abs=0.5) and u["stand_s"] == pytest.approx(25.0, abs=0.5)
             assert u["dwell_s"] == {"room1": 105.0}
             live = pipe.snapshot()["usage"]
             assert live["sit_s"] == pytest.approx(u["sit_s"], abs=1e-6)  # the stored figure equals the live one

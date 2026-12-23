@@ -1,0 +1,1085 @@
+{
+ "set": "room1_zone",
+ "kps_conf_min": 0.4,
+ "detection": {
+  "frames_compared": 1800,
+  "overall_person_frames": {
+   "frames": 1045,
+   "bpu": 999,
+   "gpu": 997,
+   "bpu_pct": 95.6,
+   "gpu_pct": 95.4
+  },
+  "by_group": {
+   "person": {
+    "frames": 1045,
+    "bpu": 999,
+    "gpu": 997,
+    "bpu_pct": 95.6,
+    "gpu_pct": 95.4
+   },
+   "gpu_missed": {
+    "frames": 31,
+    "bpu": 30,
+    "gpu": 30,
+    "bpu_pct": 96.8,
+    "gpu_pct": 96.8
+   },
+   "empty": {
+    "frames": 711,
+    "bpu": 8,
+    "gpu": 21,
+    "bpu_pct": 1.1,
+    "gpu_pct": 3.0
+   },
+   "unannotated_person": {
+    "frames": 13,
+    "bpu": 12,
+    "gpu": 13,
+    "bpu_pct": 92.3,
+    "gpu_pct": 100.0
+   }
+  },
+  "person_frames_by_facing": {
+   "back": {
+    "frames": 107,
+    "bpu": 98,
+    "gpu": 96,
+    "bpu_pct": 91.6,
+    "gpu_pct": 89.7
+   },
+   "front": {
+    "frames": 189,
+    "bpu": 176,
+    "gpu": 175,
+    "bpu_pct": 93.1,
+    "gpu_pct": 92.6
+   },
+   "side-left": {
+    "frames": 715,
+    "bpu": 697,
+    "gpu": 698,
+    "bpu_pct": 97.5,
+    "gpu_pct": 97.6
+   },
+   "side-right": {
+    "frames": 34,
+    "bpu": 28,
+    "gpu": 28,
+    "bpu_pct": 82.4,
+    "gpu_pct": 82.4
+   }
+  },
+  "person_frames_by_posture": {
+   "sitting": {
+    "frames": 798,
+    "bpu": 797,
+    "gpu": 798,
+    "bpu_pct": 99.9,
+    "gpu_pct": 100.0
+   },
+   "standing": {
+    "frames": 247,
+    "bpu": 202,
+    "gpu": 199,
+    "bpu_pct": 81.8,
+    "gpu_pct": 80.6
+   }
+  },
+  "person_frames_by_interval": [
+   {
+    "posture": "sitting",
+    "t_start": 0.0,
+    "t_end": 28.3333,
+    "frames": 171,
+    "bpu": 171,
+    "gpu": 171,
+    "bpu_pct": 100.0,
+    "gpu_pct": 100.0
+   },
+   {
+    "posture": "sitting",
+    "t_start": 54.8333,
+    "t_end": 93.3333,
+    "frames": 232,
+    "bpu": 231,
+    "gpu": 232,
+    "bpu_pct": 99.6,
+    "gpu_pct": 100.0
+   },
+   {
+    "posture": "standing",
+    "t_start": 93.5,
+    "t_end": 125.6667,
+    "frames": 194,
+    "bpu": 180,
+    "gpu": 179,
+    "bpu_pct": 92.8,
+    "gpu_pct": 92.3
+   },
+   {
+    "posture": "standing",
+    "t_start": 155.0,
+    "t_end": 159.3333,
+    "frames": 27,
+    "bpu": 17,
+    "gpu": 16,
+    "bpu_pct": 63.0,
+    "gpu_pct": 59.3
+   },
+   {
+    "posture": "sitting",
+    "t_start": 159.5,
+    "t_end": 230.1667,
+    "frames": 425,
+    "bpu": 425,
+    "gpu": 425,
+    "bpu_pct": 100.0,
+    "gpu_pct": 100.0
+   },
+   {
+    "posture": "standing",
+    "t_start": 230.3333,
+    "t_end": 232.6667,
+    "frames": 15,
+    "bpu": 5,
+    "gpu": 4,
+    "bpu_pct": 33.3,
+    "gpu_pct": 26.7
+   },
+   {
+    "posture": "standing",
+    "t_start": 242.3333,
+    "t_end": 244.1667,
+    "frames": 12,
+    "bpu": 0,
+    "gpu": 0,
+    "bpu_pct": 0.0,
+    "gpu_pct": 0.0
+   }
+  ]
+ },
+ "gpu_reference": {
+  "keypoints": {
+   "pairs": 1038,
+   "gpu_persons": 1061,
+   "matched": 1038,
+   "shoulders_hips_knees": "5055/6220",
+   "shoulders_hips_knees_pct": 81.3,
+   "all17": "12570/14415",
+   "all17_pct": 87.2,
+   "bpu_points_invisible": 1589,
+   "gpu_leg_points_below_bpu_box": "509/4131",
+   "per_point": {
+    "nose": "909/909",
+    "left_eye": "895/895",
+    "right_eye": "198/198",
+    "left_ear": "995/997",
+    "right_ear": "114/114",
+    "left_shoulder": "1033/1033",
+    "right_shoulder": "1036/1038",
+    "left_elbow": "1020/1024",
+    "right_elbow": "425/477",
+    "left_wrist": "968/1021",
+    "right_wrist": "432/502",
+    "left_hip": "1034/1038",
+    "right_hip": "1002/1038",
+    "left_knee": "471/1036",
+    "right_knee": "479/1037",
+    "left_ankle": "809/1034",
+    "right_ankle": "750/1024"
+   },
+   "posture_gpu_rows_bpu_cols": {
+    "sitting": {
+     "sitting": 816,
+     "squat_or_bend": 11,
+     "standing": 3
+    },
+    "standing": {
+     "sitting": 1,
+     "standing": 207
+    }
+   },
+   "posture_agreement": {
+    "sitting": {
+     "agree": 816,
+     "n": 830
+    },
+    "standing": {
+     "agree": 207,
+     "n": 208
+    }
+   }
+  },
+  "keypoints_by_facing": {
+   "side-left": {
+    "pairs": 693,
+    "gpu_persons": 703,
+    "matched": 693,
+    "shoulders_hips_knees": "3218/4158",
+    "shoulders_hips_knees_pct": 77.4,
+    "all17": "7992/9370",
+    "all17_pct": 85.3,
+    "bpu_points_invisible": 1208,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "613/613",
+     "left_eye": "622/622",
+     "right_eye": "10/10",
+     "left_ear": "692/693",
+     "right_ear": "1/1",
+     "left_shoulder": "693/693",
+     "right_shoulder": "691/693",
+     "left_elbow": "693/693",
+     "right_elbow": "187/236",
+     "left_wrist": "658/693",
+     "right_wrist": "233/268",
+     "left_hip": "692/693",
+     "right_hip": "672/693",
+     "left_knee": "231/693",
+     "right_knee": "239/693",
+     "left_ankle": "546/693",
+     "right_ankle": "519/690"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 552,
+      "squat_or_bend": 11,
+      "standing": 2
+     },
+     "standing": {
+      "sitting": 1,
+      "standing": 127
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 552,
+      "n": 565
+     },
+     "standing": {
+      "agree": 127,
+      "n": 128
+     }
+    }
+   },
+   "front": {
+    "pairs": 175,
+    "gpu_persons": 175,
+    "matched": 175,
+    "shoulders_hips_knees": "1045/1050",
+    "shoulders_hips_knees_pct": 99.5,
+    "all17": "2773/2829",
+    "all17_pct": 98.0,
+    "bpu_points_invisible": 16,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "170/170",
+     "left_eye": "170/170",
+     "right_eye": "161/161",
+     "left_ear": "174/174",
+     "right_ear": "59/59",
+     "left_shoulder": "175/175",
+     "right_shoulder": "175/175",
+     "left_elbow": "175/175",
+     "right_elbow": "172/173",
+     "left_wrist": "172/175",
+     "right_wrist": "147/173",
+     "left_hip": "175/175",
+     "right_hip": "175/175",
+     "left_knee": "173/175",
+     "right_knee": "172/175",
+     "left_ankle": "162/175",
+     "right_ankle": "166/174"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 163
+     },
+     "standing": {
+      "standing": 12
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 163,
+      "n": 163
+     },
+     "standing": {
+      "agree": 12,
+      "n": 12
+     }
+    }
+   },
+   "gpu_missed": {
+    "pairs": 38,
+    "gpu_persons": 51,
+    "matched": 38,
+    "shoulders_hips_knees": "150/228",
+    "shoulders_hips_knees_pct": 65.8,
+    "all17": "357/498",
+    "all17_pct": 71.7,
+    "bpu_points_invisible": 125,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "37/37",
+     "left_eye": "38/38",
+     "right_eye": "0/0",
+     "left_ear": "38/38",
+     "right_ear": "0/0",
+     "left_shoulder": "38/38",
+     "right_shoulder": "38/38",
+     "left_elbow": "38/38",
+     "right_elbow": "1/3",
+     "left_wrist": "35/38",
+     "right_wrist": "2/5",
+     "left_hip": "37/38",
+     "right_hip": "32/38",
+     "left_knee": "3/38",
+     "right_knee": "2/38",
+     "left_ankle": "16/38",
+     "right_ankle": "2/35"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 37,
+      "standing": 1
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 37,
+      "n": 38
+     }
+    }
+   },
+   "back": {
+    "pairs": 104,
+    "gpu_persons": 104,
+    "matched": 104,
+    "shoulders_hips_knees": "478/619",
+    "shoulders_hips_knees_pct": 77.2,
+    "all17": "1064/1319",
+    "all17_pct": 80.7,
+    "bpu_points_invisible": 232,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "65/65",
+     "left_eye": "65/65",
+     "right_eye": "0/0",
+     "left_ear": "91/92",
+     "right_ear": "26/26",
+     "left_shoulder": "102/102",
+     "right_shoulder": "104/104",
+     "left_elbow": "95/97",
+     "right_elbow": "37/37",
+     "left_wrist": "81/93",
+     "right_wrist": "27/28",
+     "left_hip": "103/104",
+     "right_hip": "95/104",
+     "left_knee": "36/102",
+     "right_knee": "38/103",
+     "left_ankle": "62/100",
+     "right_ankle": "37/97"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 64
+     },
+     "standing": {
+      "standing": 40
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 64,
+      "n": 64
+     },
+     "standing": {
+      "agree": 40,
+      "n": 40
+     }
+    }
+   },
+   "side-right": {
+    "pairs": 28,
+    "gpu_persons": 28,
+    "matched": 28,
+    "shoulders_hips_knees": "164/165",
+    "shoulders_hips_knees_pct": 99.4,
+    "all17": "384/399",
+    "all17_pct": 96.2,
+    "bpu_points_invisible": 8,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "24/24",
+     "left_eye": "0/0",
+     "right_eye": "27/27",
+     "left_ear": "0/0",
+     "right_ear": "28/28",
+     "left_shoulder": "25/25",
+     "right_shoulder": "28/28",
+     "left_elbow": "19/21",
+     "right_elbow": "28/28",
+     "left_wrist": "22/22",
+     "right_wrist": "23/28",
+     "left_hip": "27/28",
+     "right_hip": "28/28",
+     "left_knee": "28/28",
+     "right_knee": "28/28",
+     "left_ankle": "23/28",
+     "right_ankle": "26/28"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "standing": {
+      "standing": 28
+     }
+    },
+    "posture_agreement": {
+     "standing": {
+      "agree": 28,
+      "n": 28
+     }
+    }
+   }
+  },
+  "keypoints_by_posture": {
+   "sitting": {
+    "pairs": 819,
+    "gpu_persons": 828,
+    "matched": 819,
+    "shoulders_hips_knees": "3801/4914",
+    "shoulders_hips_knees_pct": 77.4,
+    "all17": "9837/11500",
+    "all17_pct": 85.5,
+    "bpu_points_invisible": 1457,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "815/815",
+     "left_eye": "818/818",
+     "right_eye": "166/166",
+     "left_ear": "818/819",
+     "right_ear": "55/55",
+     "left_shoulder": "819/819",
+     "right_shoulder": "817/819",
+     "left_elbow": "819/819",
+     "right_elbow": "258/304",
+     "left_wrist": "816/819",
+     "right_wrist": "285/341",
+     "left_hip": "818/819",
+     "right_hip": "786/819",
+     "left_knee": "276/819",
+     "right_knee": "285/819",
+     "left_ankle": "622/819",
+     "right_ankle": "564/811"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 791,
+      "squat_or_bend": 11,
+      "standing": 1
+     },
+     "standing": {
+      "sitting": 1,
+      "standing": 15
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 791,
+      "n": 803
+     },
+     "standing": {
+      "agree": 15,
+      "n": 16
+     }
+    }
+   },
+   "out_of_view": {
+    "pairs": 20,
+    "gpu_persons": 34,
+    "matched": 20,
+    "shoulders_hips_knees": "78/120",
+    "shoulders_hips_knees_pct": 65.0,
+    "all17": "181/255",
+    "all17_pct": 71.0,
+    "bpu_points_invisible": 64,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "17/17",
+     "left_eye": "20/20",
+     "right_eye": "0/0",
+     "left_ear": "20/20",
+     "right_ear": "0/0",
+     "left_shoulder": "20/20",
+     "right_shoulder": "20/20",
+     "left_elbow": "20/20",
+     "right_elbow": "0/0",
+     "left_wrist": "18/20",
+     "right_wrist": "0/0",
+     "left_hip": "18/20",
+     "right_hip": "17/20",
+     "left_knee": "2/20",
+     "right_knee": "1/20",
+     "left_ankle": "8/20",
+     "right_ankle": "0/18"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 19,
+      "standing": 1
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 19,
+      "n": 20
+     }
+    }
+   },
+   "standing": {
+    "pairs": 199,
+    "gpu_persons": 199,
+    "matched": 199,
+    "shoulders_hips_knees": "1176/1186",
+    "shoulders_hips_knees_pct": 99.2,
+    "all17": "2552/2660",
+    "all17_pct": 95.9,
+    "bpu_points_invisible": 68,
+    "gpu_leg_points_below_bpu_box": "0/0",
+    "per_point": {
+     "nose": "77/77",
+     "left_eye": "57/57",
+     "right_eye": "32/32",
+     "left_ear": "157/158",
+     "right_ear": "59/59",
+     "left_shoulder": "194/194",
+     "right_shoulder": "199/199",
+     "left_elbow": "181/185",
+     "right_elbow": "167/173",
+     "left_wrist": "134/182",
+     "right_wrist": "147/161",
+     "left_hip": "198/199",
+     "right_hip": "199/199",
+     "left_knee": "193/197",
+     "right_knee": "193/198",
+     "left_ankle": "179/195",
+     "right_ankle": "186/195"
+    },
+    "posture_gpu_rows_bpu_cols": {
+     "sitting": {
+      "sitting": 6,
+      "standing": 1
+     },
+     "standing": {
+      "standing": 192
+     }
+    },
+    "posture_agreement": {
+     "sitting": {
+      "agree": 6,
+      "n": 7
+     },
+     "standing": {
+      "agree": 192,
+      "n": 192
+     }
+    }
+   }
+  },
+  "posture_vs_annotation": {
+   "gpu": {
+    "sitting": {
+     "sitting": 812,
+     "standing": 16
+    },
+    "standing": {
+     "sitting": 7,
+     "standing": 194,
+     "unknown": 1
+    }
+   },
+   "bpu": {
+    "sitting": {
+     "sitting": 796,
+     "squat_or_bend": 15,
+     "standing": 16
+    },
+    "standing": {
+     "sitting": 7,
+     "standing": 195
+    }
+   }
+  }
+ },
+ "timing_ms": {
+  "frames": 1800,
+  "dec": {
+   "p50": 15.71,
+   "p95": 15.9,
+   "max": 31.39
+  },
+  "pipe": {
+   "p50": 10.01,
+   "p95": 12.8,
+   "max": 19.82
+  },
+  "body": {
+   "p50": 14.64,
+   "p95": 14.89,
+   "max": 16.3
+  },
+  "post": {
+   "p50": 1.02,
+   "p95": 1.1,
+   "max": 9.06
+  },
+  "total": {
+   "p50": 41.4,
+   "p95": 43.1,
+   "max": 57.45
+  }
+ },
+ "agreement": {
+  "kps_conf_min": 0.4,
+  "frames": 1076,
+  "rule": "the frames the annotation says hold a person, original images; a flip maps the twin back into the original frame with left and right exchanged; distances in box heights of the GPU person's box; the keypoint gate's rule: a GPU-visible point (c >= 0.5) is hit within 0.1 box heights, an invisible BPU point is a miss",
+  "flip_self_consistency": {
+   "detection": {
+    "gpu": {
+     "frames": 1076,
+     "same_answer": 1074,
+     "same_pct": 99.8,
+     "orig_only": 1,
+     "flip_only": 1,
+     "kappa": 0.979
+    },
+    "bpu": {
+     "frames": 1076,
+     "same_answer": 1075,
+     "same_pct": 99.9,
+     "orig_only": 0,
+     "flip_only": 1,
+     "kappa": 0.989
+    }
+   },
+   "keypoints_pck_pct": {
+    "gpu": {
+     "shoulders": {
+      "n": 2044,
+      "pck_pct": {
+       "0.02": 80.1,
+       "0.03": 94.3,
+       "0.05": 99.3,
+       "0.075": 100.0,
+       "0.1": 100.0,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "hips": {
+      "n": 2051,
+      "pck_pct": {
+       "0.02": 70.1,
+       "0.03": 87.3,
+       "0.05": 98.0,
+       "0.075": 99.7,
+       "0.1": 99.9,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "knees": {
+      "n": 2048,
+      "pck_pct": {
+       "0.02": 57.6,
+       "0.03": 77.3,
+       "0.05": 93.5,
+       "0.075": 99.3,
+       "0.1": 99.9,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "ankles": {
+      "n": 2032,
+      "pck_pct": {
+       "0.02": 46.9,
+       "0.03": 73.2,
+       "0.05": 91.8,
+       "0.075": 98.3,
+       "0.1": 99.8,
+       "0.15": 99.9,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "shoulders_hips_knees": {
+      "n": 6143,
+      "pck_pct": {
+       "0.02": 69.2,
+       "0.03": 86.3,
+       "0.05": 96.9,
+       "0.075": 99.7,
+       "0.1": 99.9,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "all17": {
+      "n": 14112,
+      "pck_pct": {
+       "0.02": 71.9,
+       "0.03": 87.7,
+       "0.05": 97.1,
+       "0.075": 99.6,
+       "0.1": 99.9,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     }
+    },
+    "bpu": {
+     "shoulders": {
+      "n": 2056,
+      "pck_pct": {
+       "0.02": 63.4,
+       "0.03": 82.4,
+       "0.05": 94.9,
+       "0.075": 98.3,
+       "0.1": 99.3,
+       "0.15": 100.0,
+       "0.2": 100.0,
+       "0.3": 100.0
+      }
+     },
+     "hips": {
+      "n": 2044,
+      "pck_pct": {
+       "0.02": 42.8,
+       "0.03": 67.8,
+       "0.05": 90.0,
+       "0.075": 95.7,
+       "0.1": 97.8,
+       "0.15": 99.4,
+       "0.2": 99.8,
+       "0.3": 100.0
+      }
+     },
+     "knees": {
+      "n": 968,
+      "pck_pct": {
+       "0.02": 62.1,
+       "0.03": 81.9,
+       "0.05": 91.9,
+       "0.075": 94.5,
+       "0.1": 95.9,
+       "0.15": 97.1,
+       "0.2": 98.5,
+       "0.3": 100.0
+      }
+     },
+     "ankles": {
+      "n": 1579,
+      "pck_pct": {
+       "0.02": 59.2,
+       "0.03": 78.0,
+       "0.05": 87.9,
+       "0.075": 93.1,
+       "0.1": 95.3,
+       "0.15": 97.2,
+       "0.2": 99.1,
+       "0.3": 99.4
+      }
+     },
+     "shoulders_hips_knees": {
+      "n": 5068,
+      "pck_pct": {
+       "0.02": 54.8,
+       "0.03": 76.4,
+       "0.05": 92.4,
+       "0.075": 96.6,
+       "0.1": 98.0,
+       "0.15": 99.2,
+       "0.2": 99.6,
+       "0.3": 100.0
+      }
+     },
+     "all17": {
+      "n": 15060,
+      "pck_pct": {
+       "0.02": 63.9,
+       "0.03": 84.1,
+       "0.05": 94.3,
+       "0.075": 97.0,
+       "0.1": 98.0,
+       "0.15": 98.9,
+       "0.2": 99.4,
+       "0.3": 99.9
+      }
+     }
+    }
+   },
+   "angles_deg": {
+    "gpu": {
+     "torso_tilt_deg": {
+      "n": 1026,
+      "p50": 1.24,
+      "p90": 3.55,
+      "le10_pct": 99.9,
+      "le20_pct": 100.0,
+      "gt45_pct": 0.0
+     },
+     "knee_angle_deg": {
+      "n": 2032,
+      "p50": 4.44,
+      "p90": 11.12,
+      "le10_pct": 86.6,
+      "le20_pct": 99.3,
+      "gt45_pct": 0.0
+     }
+    },
+    "bpu": {
+     "torso_tilt_deg": {
+      "n": 1028,
+      "p50": 1.57,
+      "p90": 4.46,
+      "le10_pct": 99.6,
+      "le20_pct": 100.0,
+      "gt45_pct": 0.0
+     },
+     "knee_angle_deg": {
+      "n": 911,
+      "p50": 3.89,
+      "p90": 13.93,
+      "le10_pct": 84.4,
+      "le20_pct": 93.6,
+      "gt45_pct": 1.2
+     }
+    }
+   },
+   "posture": {
+    "gpu": {
+     "n": 1030,
+     "agree": 1019,
+     "agree_pct": 98.9,
+     "kappa": 0.968,
+     "rows": {
+      "sitting": {
+       "sitting": 811,
+       "squat_or_bend": 8
+      },
+      "standing": {
+       "sitting": 1,
+       "standing": 208,
+       "unknown": 1
+      },
+      "unknown": {
+       "sitting": 1
+      }
+     }
+    },
+    "bpu": {
+     "n": 1029,
+     "agree": 1007,
+     "agree_pct": 97.9,
+     "kappa": 0.936,
+     "rows": {
+      "sitting": {
+       "sitting": 801,
+       "standing": 2
+      },
+      "standing": {
+       "sitting": 6,
+       "standing": 205
+      },
+      "squat_or_bend": {
+       "sitting": 14,
+       "squat_or_bend": 1
+      }
+     }
+    }
+   },
+   "bpu_knee_under_flip": {
+    "knee_angles_compared": 911,
+    "moved_over_20_deg": 58,
+    "moved_pct": 6.4,
+    "explained_by_leg_swap": 20,
+    "explained_pct": 34.5,
+    "ankles_within_0p1h": "1505/1579",
+    "ankles_pct": 95.3
+   }
+  },
+  "bpu_vs_gpu": {
+   "pairs": 1018,
+   "keypoints_pck_pct": {
+    "shoulders": {
+     "n": 2031,
+     "pck_pct": {
+      "0.02": 45.8,
+      "0.03": 72.7,
+      "0.05": 92.2,
+      "0.075": 99.0,
+      "0.1": 99.9,
+      "0.15": 100.0,
+      "0.2": 100.0,
+      "0.3": 100.0
+     }
+    },
+    "hips": {
+     "n": 2036,
+     "pck_pct": {
+      "0.02": 27.9,
+      "0.03": 51.6,
+      "0.05": 82.5,
+      "0.075": 94.5,
+      "0.1": 98.3,
+      "0.15": 99.8,
+      "0.2": 99.8,
+      "0.3": 99.8
+     }
+    },
+    "knees": {
+     "n": 2033,
+     "pck_pct": {
+      "0.02": 12.8,
+      "0.03": 24.8,
+      "0.05": 37.5,
+      "0.075": 44.9,
+      "0.1": 46.6,
+      "0.15": 48.1,
+      "0.2": 49.1,
+      "0.3": 49.2
+     }
+    },
+    "ankles": {
+     "n": 2020,
+     "pck_pct": {
+      "0.02": 11.6,
+      "0.03": 29.5,
+      "0.05": 57.6,
+      "0.075": 72.7,
+      "0.1": 76.8,
+      "0.15": 78.6,
+      "0.2": 79.6,
+      "0.3": 80.5
+     }
+    },
+    "shoulders_hips_knees": {
+     "n": 6100,
+     "pck_pct": {
+      "0.02": 28.8,
+      "0.03": 49.7,
+      "0.05": 70.8,
+      "0.075": 79.4,
+      "0.1": 81.6,
+      "0.15": 82.6,
+      "0.2": 83.0,
+      "0.3": 83.0
+     }
+    },
+    "all17": {
+     "n": 14160,
+     "pck_pct": {
+      "0.02": 43.7,
+      "0.03": 62.2,
+      "0.05": 79.0,
+      "0.075": 85.7,
+      "0.1": 87.5,
+      "0.15": 88.6,
+      "0.2": 89.0,
+      "0.3": 89.2
+     }
+    }
+   },
+   "gate_rule": {
+    "shoulders": {
+     "recall_pct": 99.9,
+     "precision_pct": 99.9,
+     "gpu_visible": 2031,
+     "both_visible": 2031,
+     "bpu_invisible": 0
+    },
+    "hips": {
+     "recall_pct": 98.3,
+     "precision_pct": 98.5,
+     "gpu_visible": 2036,
+     "both_visible": 2031,
+     "bpu_invisible": 5
+    },
+    "knees": {
+     "recall_pct": 46.6,
+     "precision_pct": 94.6,
+     "gpu_visible": 2033,
+     "both_visible": 1001,
+     "bpu_invisible": 1032
+    },
+    "ankles": {
+     "recall_pct": 76.8,
+     "precision_pct": 95.1,
+     "gpu_visible": 2020,
+     "both_visible": 1631,
+     "bpu_invisible": 389
+    },
+    "shoulders_hips_knees": {
+     "recall_pct": 81.6,
+     "precision_pct": 98.3,
+     "gpu_visible": 6100,
+     "both_visible": 5063,
+     "bpu_invisible": 1037
+    },
+    "all17": {
+     "recall_pct": 87.5,
+     "precision_pct": 98.1,
+     "gpu_visible": 14160,
+     "both_visible": 12635,
+     "bpu_invisible": 1525
+    }
+   },
+   "angles_deg": {
+    "torso_tilt_deg": {
+     "n": 1018,
+     "p50": 1.93,
+     "p90": 5.48,
+     "le10_pct": 98.6,
+     "le20_pct": 100.0,
+     "gt45_pct": 0.0
+    },
+    "knee_angle_deg": {
+     "n": 946,
+     "p50": 5.67,
+     "p90": 18.49,
+     "le10_pct": 69.6,
+     "le20_pct": 91.4,
+     "gt45_pct": 1.5
+    }
+   },
+   "posture": {
+    "n": 1018,
+    "agree": 1004,
+    "agree_pct": 98.6,
+    "kappa": 0.959,
+    "rows": {
+     "sitting": {
+      "sitting": 797,
+      "standing": 2,
+      "squat_or_bend": 11
+     },
+     "standing": {
+      "sitting": 1,
+      "standing": 207
+     }
+    }
+   }
+  },
+  "posture_agreement_over_noise_floor": {
+   "over_gpu_flip": 0.997,
+   "over_bpu_flip": 1.007
+  }
+ }
+}

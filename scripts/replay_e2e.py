@@ -15,9 +15,13 @@ What runs, in this order:
      ``--status-every`` seconds and files the replies.
   3. ``--settle`` seconds later (the subscribers must be connected before A publishes):
      ``python -m a_edge.edge_main --source file --video data/clips/room1/<clip>.mjpg --mode raw
-     --bind tcp://0.0.0.0:<port of pc_stream>``, paced by the capture timestamps in the
-     ``.ts`` next to the clip (``a_edge/sources.py``; OpenCV's 25 fps for a raw ``.mjpg``
-     would stretch a 30 fps clip by 1.2).
+     --bind tcp://0.0.0.0:<port of pc_stream> --sample-every <a-sample-every>``, paced by the capture
+     timestamps in the ``.ts`` next to the clip (``a_edge/sources.py``; OpenCV's 25 fps for a raw ``.mjpg``
+     would stretch a 30 fps clip by 1.2), each frame stamped (``ts_capture``) with its planned time from
+     them (``--a-handout-ts``: with the time it is handed out, as every replay did until 2026-12-23).
+     ``--a-sample-every`` defaults to 2, what the Raspberry Pi sends since 2026-12-23 (``pc/power.py``):
+     every other frame, 15 a second, which is B's ``target_fps``; A's ``seq`` then counts the frames
+     sent, so a gap of 2 between two records' ``a_seq`` means one *sent* frame was skipped.
   4. When A has handed out its last frame and the subscribers' duration is over: the
      bridge is stopped on the X3 (SIGTERM, its ``bpu_server`` children with it) and the
      board is checked clean again.
@@ -25,7 +29,9 @@ What runs, in this order:
 **The PC is A here, not the Raspberry Pi**: ``a_proc_ms`` in the records is a PC number
 and the A -> B hop is PC -> X3 over Wi-Fi, not Pi -> X3.  ``pc_stream`` in
 config.local.json (``tcp://<this PC's address>:5555``, the address the X3 reaches this
-PC on) is where the bridge subscribes; A binds ``0.0.0.0`` on that port.
+PC on) is where the bridge subscribes; A binds ``0.0.0.0`` on that port.  The bridge
+runs with its defaults (``--throttle-tol`` overrides B's throttle tolerance); what
+was given is in ``summary.json``.
 
 Outputs, under ``<out>/<clip>_<time>/`` (default ``data/e2e_replay/``, not committed):
 ``obs.jsonl`` (record_obs.py), ``history.db`` (the pipeline's segments and events),
@@ -54,10 +60,12 @@ sys.path.insert(0, str(ROOT))
 
 from common import config  # noqa: E402
 from a_edge.sources import read_capture_stamps  # noqa: E402
+from b_edge.bridge_main import THROTTLE_TOL_S  # noqa: E402
 from pc import power  # noqa: E402
 
 log = logging.getLogger("replay")
 PYTHON = sys.executable
+DEFAULT_A_SAMPLE_EVERY = 2      # what pc/power.py starts the Raspberry Pi with since 2026-12-23 (A_START_ARGS)
 
 
 class ReplayError(RuntimeError):
@@ -119,10 +127,13 @@ class Replay:
 
     def __init__(self, clip: str, clips: Path, out: Path, *, sit_min: float, extra_set=(), settle_s: float,
                  tail_s: float, status_every_s: float, duration_s: float, setting=config.setting,
-                 runner=power.run_ssh, launch=launch_local, sleep=time.sleep, now=time.time) -> None:
+                 runner=power.run_ssh, launch=launch_local, sleep=time.sleep, now=time.time,
+                 a_sample_every: int = DEFAULT_A_SAMPLE_EVERY, a_handout_ts: bool = False,
+                 throttle_tol: float | None = None) -> None:
         self.clip, self.clips, self.out = clip, Path(clips), Path(out)
         self.sit_min, self.extra_set, self.settle_s = float(sit_min), list(extra_set), float(settle_s)
         self.tail_s, self.status_every_s, self.duration_s = float(tail_s), float(status_every_s), float(duration_s)
+        self.a_sample_every, self.a_handout_ts, self.throttle_tol = int(a_sample_every), bool(a_handout_ts), throttle_tol
         self._setting, self._runner, self._launch, self._sleep, self._now = setting, runner, launch, sleep, now
         self.boards = None
         self.dir: Path | None = None
@@ -168,7 +179,11 @@ class Replay:
         self.dir.mkdir(parents=True, exist_ok=False)
         self.summary.update({"dir": str(self.dir), "clip_length_s": round(length, 3), "duration_s": round(duration, 1),
                              "sit_min_s": self.sit_min, "extra_set": self.extra_set, "settle_s": self.settle_s,
-                             "a_is": "the PC (python -m a_edge.edge_main --source file), not the Raspberry Pi"})
+                             "a_is": "the PC (python -m a_edge.edge_main --source file), not the Raspberry Pi",
+                             "a_sample_every": self.a_sample_every,
+                             "a_ts_capture": ("the time each frame is handed out (--a-handout-ts)" if self.a_handout_ts
+                                              else "each frame's planned time from the .ts (a_edge/sources.py)"),
+                             "b_throttle_tol": self.throttle_tol if self.throttle_tol is not None else "bridge default"})
         self._write_summary()
         log.info("outputs in %s", self.dir)
         self.exit_code = 1                   # from here on, a failure is a failure of the run
@@ -182,7 +197,10 @@ class Replay:
                 raise ReplayError(f"the X3 is busy ({state}); not this script's to stop")
 
             self.bridge_started = True              # the start goes out: the stop must follow whatever it says
-            out = self._ssh(power.start_b_script(self.boards.x3.directory, pc_stream, extra=("--no-room2",)),
+            b_extra = ["--no-room2"]
+            if self.throttle_tol is not None:
+                b_extra += ["--throttle-tol", repr(float(self.throttle_tol))]
+            out = self._ssh(power.start_b_script(self.boards.x3.directory, pc_stream, extra=b_extra),
                             "start the bridge")
             self.summary["bridge_start"] = power.key_values(out).get("bridge")
             if self.summary["bridge_start"] != "RUNNING":
@@ -202,7 +220,9 @@ class Replay:
             self._sleep(self.settle_s)                # the subscribers are connected before A publishes
             self.summary["t_a_start"] = self._now()
             a = self._start("edge", [PYTHON, "-m", "a_edge.edge_main", "--source", "file", "--video", str(video),
-                                     "--mode", "raw", "--bind", f"tcp://0.0.0.0:{port}"])
+                                     "--mode", "raw", "--bind", f"tcp://0.0.0.0:{port}",
+                                     "--sample-every", str(self.a_sample_every)]
+                            + (["--handout-ts"] if self.a_handout_ts else []))
             a.wait()                                   # the clip runs for its length
             self.summary["t_a_end"] = self._now()
             self.summary["a_exit"] = a.returncode
@@ -285,6 +305,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="seconds to keep recording after the clip's last frame (default 12)")
     ap.add_argument("--duration", type=float, default=0.0, help="recording length (0: the clip's length + --tail)")
     ap.add_argument("--status-every", type=float, default=5.0, help="ask B for its status this often (default 5)")
+    ap.add_argument("--a-sample-every", type=int, default=DEFAULT_A_SAMPLE_EVERY, metavar="N",
+                    help="A sends every Nth frame of the clip (default 2: what the Raspberry Pi sends, "
+                         "pc/power.py; 1 = all 30 a second, what the replays before 2026-12-23 did)")
+    ap.add_argument("--a-handout-ts", action="store_true",
+                    help="A stamps each frame with the time it is handed out instead of its planned time from "
+                         "the .ts (what every replay did before 2026-12-23; a_edge/edge_main.py --handout-ts)")
+    ap.add_argument("--throttle-tol", type=float, default=None, metavar="SECONDS",
+                    help="start B with --throttle-tol SECONDS (design.md 4.1; default: the bridge's own, "
+                         "%.3f)" % THROTTLE_TOL_S)
     ap.add_argument("--log-level", default="INFO")
     return ap
 
@@ -296,8 +325,12 @@ def main(argv=None) -> int:
     if args.settle < 0 or args.tail < 0 or args.status_every <= 0 or args.duration < 0 or args.sit_min < 0:
         print("--settle, --tail, --duration and --sit-min must be >= 0, --status-every > 0", file=sys.stderr)
         return 2
+    if args.a_sample_every < 1 or (args.throttle_tol is not None and args.throttle_tol <= 0):
+        print("--a-sample-every must be >= 1 and --throttle-tol > 0", file=sys.stderr)
+        return 2
     replay = Replay(args.clip, args.clips, args.out, sit_min=args.sit_min, extra_set=args.set, settle_s=args.settle,
-                    tail_s=args.tail, status_every_s=args.status_every, duration_s=args.duration)
+                    tail_s=args.tail, status_every_s=args.status_every, duration_s=args.duration,
+                    a_sample_every=args.a_sample_every, a_handout_ts=args.a_handout_ts, throttle_tol=args.throttle_tol)
     try:
         return replay.run()
     except ReplayError as e:

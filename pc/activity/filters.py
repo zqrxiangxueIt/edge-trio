@@ -137,13 +137,49 @@ class LabelHysteresis:
     `hold_s` apart carrying the same new label confirm it at once -- at that
     cadence two sightings a second apart are all the evidence there is, and
     waiting for a full window would cost a third record per label change.
+
+    Two rules added 2026-12-23:
+
+    * A missed-detection hold (``held=True`` from the caller, design 3.2: the
+      person was not seen for a record or more and the confirmed label was
+      shown) of at least ``gap_s``: what was shown during the interval was the
+      CONFIRMED label, so it is credited to the confirmed label, even when the
+      previous raw frame carried another one.  Without this, a one-frame flip
+      just before a hold owned the whole hold (clamped to clock.max_dt_s, 2 s)
+      and won the window after it: on the desk_walk replay with an injected 1-2 s
+      miss, "sitting" came back "squat_or_bend" for 1.6-1.9 s (research-PC端
+      建议 1; measured again here before the rule, on a 2 s outage: 1.9 s).  Two limits,
+      both needed (measured on this repo's own tests): the caller says whether
+      the person was seen -- a time threshold alone cannot tell a hold from a
+      sparse cadence at which the person WAS seen (1/s keepalive), and crediting
+      every long interval to the confirmed label stops the label from ever
+      changing at 1/s; and a hold shorter than ``gap_s`` is a dropped frame or
+      two (0.15-0.24 s on desk_walk), counted as it always was -- with every
+      hold credited, a record missing every other frame halves the evidence for
+      a new label and a lie-down took twice as long to confirm.  Across such a
+      hold the sparse rule above does not fire either: that interval was not
+      time seen with the new label, and one frame of it before the hold plus
+      one after must not confirm it (measured on the replay before this limit
+      existed: a one-frame "squat_or_bend" before a 2 s outage came back
+      confirmed for 1.9 s, and the alert 2.1 s late).  A short hold leaves the
+      sparse rule as it was.
+    * ``first_s`` (None or <= 0: off): while the confirmed label is still the
+      initial one, a label observed for ``first_s`` in the window is confirmed
+      at once -- the full hold cost about ``hold_s`` of "unknown" at every
+      appearance (0.95 s of it per person on desk_walk).  Once a label is
+      confirmed the full hold applies to every change, as before.
     """
 
-    def __init__(self, hold_s: float, initial: str = "unknown") -> None:
+    def __init__(self, hold_s: float, initial: str = "unknown", first_s: float | None = None,
+                 gap_s: float = 0.3) -> None:
         if hold_s < 0:
             raise ValueError("hold_s must be >= 0")
+        if gap_s < 0:
+            raise ValueError("gap_s must be >= 0")
         self.hold_s = float(hold_s)
         self._initial = initial
+        self.first_s = None if first_s is None else float(first_s)
+        self.gap_s = float(gap_s)       # a hold from this long on counts for the confirmed label (0: every hold)
         self.label = initial
         self._segs: deque = deque()      # (label, duration_s) of superseded observations, oldest first
         self._cur: Optional[str] = None  # the latest observation; its duration accrues with the next call
@@ -181,21 +217,34 @@ class LabelHysteresis:
             total -= self._segs[0][1]
             self._segs.popleft()
 
-    def update(self, raw: str, dt: float) -> str:
+    def _first_label(self, raw: str) -> bool:
+        """The fast first label (``first_s``, see the class docstring)."""
+        if self.first_s is None or self.first_s <= 0.0 or self.label != self._initial or raw == self._initial:
+            return False
+        return self._tally().get(raw, 0.0) >= self.first_s - 1e-9
+
+    def update(self, raw: str, dt: float, held: bool = False) -> str:
         """Feed the label observed at the end of the interval `dt` (seconds);
-        returns the confirmed label."""
+        returns the confirmed label.  ``held`` True: the interval since the
+        previous observation was a missed-detection hold (see the class
+        docstring); it counts for the confirmed label."""
         dt = max(0.0, dt)
         prev = self._cur
+        hold = held and dt >= self.gap_s          # a real hold, not a dropped frame or two
         if prev is not None and dt > 0.0:
-            self._segs.append((prev, dt))
+            credited = prev if (prev == self.label or not hold) else self.label
+            self._segs.append((credited, dt))
             self._trim()
         self._cur = raw
 
         if self.hold_s <= 0.0:
             self.label = raw
             return self.label
-        if prev is not None and prev == raw and raw != self.label and dt >= self.hold_s:
-            self.label = raw                 # sparse rule: two sightings, same label, >= hold_s apart
+        if prev is not None and prev == raw and raw != self.label and dt >= self.hold_s and not hold:
+            self.label = raw                 # sparse rule: two sightings, same label, >= hold_s apart.  Not
+            return self.label                # across a hold: that interval was not time SEEN with the label
+        if self._first_label(raw):
+            self.label = raw
             return self.label
 
         tally = self._tally()

@@ -903,11 +903,32 @@ def test_status_reply_fields():
     assert list(st.rooms) == ["room1", "room2"]
     r1, r2 = st.rooms["room1"], st.rooms["room2"]
     assert (r1.producer, r1.fps, r1.dropped, r1.seq, r1.rx_kb_per_s) == ("bpu", 14.8, 3, 1234, 612.0)
+    assert (r1.dropped_due, r1.frames, r1.frames_with_person) == (1, 148, 120)   # design.md 3.4 since 2026-12-23
+    assert (r2.dropped_due, r2.frames, r2.frames_with_person) == (0, 150, 0)
     assert r1.a_last_frame_age_s == 0.03 and r1.ms_p95["total"] == 46.0
     assert set(r1.ms_p50) == set(r1.ms_p95) == {"dec", "pipe", "body", "post", "total"}   # same names as b_ms
     assert r2.a_last_frame_age_s is None                     # room2: key absent on the wire
     assert st.config == P.default_config() and type(st.config) is P.BConfig
     assert "a_last_frame_age_s" not in json.dumps(r2.to_json())
+    assert json.loads(P.encode_ctrl_reply(P.StatusReply(status=st)))["rooms"]["room1"]["dropped_due"] == 1
+
+
+def test_status_room_fields_of_an_older_bridge_are_null_not_an_error():
+    """``dropped_due``, ``frames`` and ``frames_with_person`` joined the status
+    reply on 2026-12-23.  A bridge that does not send them yet must still be
+    decoded (the PC asks whatever B is running): the three read as null."""
+    d = status_json()
+    for room in d["rooms"].values():
+        for key in ("dropped_due", "frames", "frames_with_person"):
+            del room[key]
+    st = P.decode_ctrl_reply(json.dumps(d), "status").status
+    for room in ("room1", "room2"):
+        r = st.rooms[room]
+        assert (r.dropped_due, r.frames, r.frames_with_person) == (None, None, None) and r.extra == {}
+    assert (st.rooms["room1"].dropped, st.rooms["room1"].fps, st.rooms["room2"].seq) == (3, 14.8, 1200)   # the rest is intact
+    again = P.StatusReply(st).to_json()
+    assert "dropped_due" not in again["rooms"]["room1"] and "frames" not in again["rooms"]["room2"]   # and it encodes to what it was
+    assert again == d
 
 
 def test_default_config_matches_the_design_table():
@@ -915,7 +936,8 @@ def test_default_config_matches_the_design_table():
     assert cfg.producer == {"room1": "bpu", "room2": "bpu"} and cfg.objects is True
     assert (cfg.objects_every_s, cfg.thumbs, cfg.thumb_fps, cfg.thumb_w, cfg.max_persons) == (1.0, False, 1.0, 320, 6)
     assert (cfg.target_fps, cfg.gpu_frame_fps, cfg.frame_long_side) == ({"room1": 15.0, "room2": 15.0}, 5.0, 640)
-    assert (cfg.crop_long_side, cfg.crop_pad_frac, cfg.kps_conf_min) == (320, 0.25, 0.25)
+    assert (cfg.crop_long_side, cfg.crop_pad_frac) == (320, 0.25)
+    assert cfg.kps_conf_min == 0.40 == P.KPS_CONF_MIN_DEFAULT      # design.md 3.4 / 4.7: by posture agreement, since 2026-12-23
     assert list(cfg.to_json()) == ["producer", "objects", "objects_every_s", "thumbs", "thumb_fps", "thumb_w",
                                    "max_persons", "target_fps", "gpu_frame_fps", "frame_long_side",
                                    "crop_long_side", "crop_pad_frac", "kps_conf_min"]
@@ -1079,8 +1101,12 @@ def test_ctrl_reply_validation(cmd, d):
     ("dropped", 1.0), ("seq", 1.5), ("seq", -1), ("rx_kb_per_s", "1"), ("rx_kb_per_s", -0.5),
     ("ms_p50", "12.0"), ("ms_p50", {"dec": "1"}), ("ms_p50", {"dec": -1.0}), ("ms_p50", {}),
     ("ms_p95", None), ("rx_kb_per_s", DELETE), ("a_last_frame_age_s", -1.0), ("a_last_frame_age_s", "0.03"),
+    ("dropped_due", -1), ("dropped_due", 1.5), ("dropped_due", 4), ("frames", 1.5), ("frames", -1),
+    ("frames_with_person", "3"), ("frames_with_person", 149), ("dropped_due", "0"),
 ], ids=lambda v: repr(v)[:50])
 def test_status_room_field_validation(key, value):
+    """room1 of the golden reply: dropped 3, dropped_due 1, frames 148, frames_with_person
+    120 -- so 4 due frames lost or 149 frames with a person are contradictions."""
     d = status_json()
     room = d["rooms"]["room1"]
     if value is DELETE:

@@ -45,9 +45,16 @@ Per event:
   alert).
 * ``prolonged_sit``: only in the rooms named by ``sit.rooms`` (design 0: the person
   sits in room1 only, so the default is ``room1``; in the other rooms the sit timers
-  do not run and nothing is shown).  Sitting for ``sit_min_s``; a break shorter
-  than ``sit_break_s`` is no break (the clock simply runs on through it).  Once
-  per sit.
+  do not run and nothing is shown).  The timer counts the seconds actually spent
+  sitting: it runs only while the confirmed posture is sitting (a missed-detection
+  hold repeats that posture, so it counts), stops when the person is in any other
+  known posture, and nothing is lost while it is stopped -- a break shorter than
+  ``sit_break_s`` is forgiven and the timer goes on from where it stopped.  Only a
+  break of ``sit_break_s`` or more ends the sit; sitting again after that is a new
+  one.  So the alert means "sat for ``sit_min_s`` seconds in all", which is what
+  the dashboard's "time sat" shows (2026-12-23; it used to run on through a short
+  break, so the alert could come 20 s after the person had stood up).  Once per
+  sit.
 * ``inactivity``: still, not lying, not on a bed or sofa, room has a bed or
   sofa zone, for ``inactive_min_s``.  Once per still segment; any other state
   ends the segment.
@@ -185,13 +192,16 @@ class _PersonEvents:
         self.lying_since: float | None = None
         self.fall_armed = False
         self.fall_last: float | None = None
-        self.sit_since: float | None = None
-        self.sit_break_at: float | None = None
+        self.sit_s = 0.0                  # seconds sat in the open sit (0 when none is open)
+        self.sit_t0: float | None = None  # timeline t at which the open sit began
+        self.sit_break_at: float | None = None   # counted clock at which the current break began (None: sitting)
+        self.sit_open = False             # a sit is open: sitting now, or in a break not long enough to end it
         self.sit_reported = False
         self.sit_serial = 0                  # which sit (EventDetector._serial) the timers belong to
         self.sit_fired_t: float | None = None   # timeline t at which the alert fired
         self.sit_fired_s: float | None = None   # time sat when it fired
-        self.sitting_now = False             # the posture at the latest counted record
+        self.sitting_now = False             # the posture at the latest counted record (a pause leaves it)
+        self.after_pause = False            # the next counted record follows a pause: its interval is nobody's
         self.inactive_since: float | None = None
         self.inactive_reported = False
 
@@ -202,8 +212,8 @@ class SitProgress:
     (frozen while the room is unknown or the posture is unknown)."""
 
     active: bool                     # in a sit: sitting now, or in a break not yet long enough to end it
-    sit_s: float                     # counted seconds since the sit began (0 when not active); runs on
-                                     # through a short break, exactly as the alert's threshold does
+    sit_s: float                     # seconds actually sat in this sit (0 when not active); stops during a
+                                     # break and goes on from there, exactly as the alert's threshold does
     break_s: float | None            # seconds of the current break (None: sitting now)
     serial: int                      # identifies the sit; changes when a new sit begins
     fired_t: float | None            # timeline t at which the alert fired (None: not yet)
@@ -249,22 +259,22 @@ class EventDetector:
         if st is None:
             return None
         if st.sitting_now:
-            active, break_s = st.sit_since is not None, None
-        elif st.sit_break_at is not None and st.clock - st.sit_break_at < self.cfg.sit_break_s:
+            active, break_s = st.sit_open, None
+        elif st.sit_open and st.sit_break_at is not None and st.clock - st.sit_break_at < self.cfg.sit_break_s:
             active, break_s = True, max(0.0, st.clock - st.sit_break_at)   # a forgiven break so far
         else:
             # Standing, and the break has outlasted sit.break_s: the sit is over
             # (the detector opens a new one when the person sits again).
             active, break_s = False, None
-        sit_s = max(0.0, st.clock - st.sit_since) if active else 0.0
+        sit_s = st.sit_s if active else 0.0
         return SitProgress(active=active, sit_s=sit_s, break_s=break_s, serial=st.sit_serial,
                            fired_t=st.sit_fired_t, fired_sit_s=st.sit_fired_s)
 
-    def _new_sit(self, st: _PersonEvents, now: float) -> None:
-        """A sit begins at `now` on the person's counted clock."""
+    def _new_sit(self, st: _PersonEvents, t: float) -> None:
+        """A sit begins at timeline time `t` (the record at which sitting was confirmed)."""
         self._serial += 1
-        st.sit_since, st.sit_reported = now, False
-        st.sit_serial, st.sit_fired_t, st.sit_fired_s = self._serial, None, None
+        st.sit_s, st.sit_t0, st.sit_reported, st.sit_open = 0.0, t, False, True
+        st.sit_serial, st.sit_fired_t, st.sit_fired_s, st.sit_break_at = self._serial, None, None, None
 
     def update(self, snap: RoomSnapshot) -> list[Event]:
         if snap.occupancy == ROOM_UNKNOWN:
@@ -282,6 +292,7 @@ class EventDetector:
             st = people.setdefault(p.id, _PersonEvents())
             if snap.multi_person or p.posture == UNKNOWN:
                 st.paused_s += snap.dt
+                st.after_pause = True      # a pause is neither sitting nor a break: nothing is counted
                 if st.paused_s >= self.unknown_reset_s:
                     st.reset()
                 continue
@@ -290,32 +301,40 @@ class EventDetector:
         return events
 
     def _step_sit(self, snap: RoomSnapshot, p, st: _PersonEvents, now: float, conf: float,
-                  out: list) -> None:
-        """The prolonged-sit timer of one person, one record (design 5.3)."""
+                  out: list, after_pause: bool = False) -> None:
+        """The prolonged-sit timer of one person, one record (design 5.3).  It counts
+        the seconds actually spent sitting, interval by interval: the interval that
+        ended at this record counts when the previous counted record was sitting
+        (or held as sitting), as everywhere on the timeline -- so the record at
+        which the label confirms starts the sit at 0, and the one at which the
+        person is first seen in another posture still carries the last sitting
+        interval and then stops the timer.  ``after_pause``: the interval since the
+        previous record was an unknown posture (or multi-person): it is nobody's."""
         cfg = self.cfg
-        if p.posture == SITTING:
+        sitting = p.posture == SITTING
+        was_sitting, st.sitting_now = st.sitting_now, sitting
+        if was_sitting and st.sit_open and not after_pause:
+            st.sit_s += snap.dt
+        if sitting:
             if st.sit_break_at is not None:
                 if now - st.sit_break_at >= cfg.sit_break_s:
-                    self._new_sit(st, now)      # too long: a new sit
-                # else: forgiven.  The clock ran on through the break, which is
-                # exactly "the break does not interrupt": sit_since stays put.
-                st.sit_break_at = None
-            elif st.sit_since is None:
-                self._new_sit(st, now)
-            sit_s = now - st.sit_since
-            if not st.sit_reported and sit_s >= cfg.sit_min_s:
-                st.sit_reported = True
-                st.sit_fired_t, st.sit_fired_s = snap.t, sit_s
-                out.append(Event(PROLONGED_SIT, snap.room, p.id, snap.t, snap.t - sit_s, conf,
-                                 {"location": p.location, "sit_s": sit_s}))
-        elif st.sit_since is not None and st.sit_break_at is None:
-            st.sit_break_at = now                             # a known, non-sitting posture
+                    self._new_sit(st, snap.t)      # the break was too long: a new sit
+                st.sit_break_at = None             # else forgiven: the timer goes on where it stopped
+            elif not st.sit_open:
+                self._new_sit(st, snap.t)
+        elif st.sit_open and st.sit_break_at is None:
+            st.sit_break_at = now                             # a known, non-sitting posture: the timer stops
+        if st.sit_open and not st.sit_reported and st.sit_s >= cfg.sit_min_s:
+            st.sit_reported = True
+            st.sit_fired_t, st.sit_fired_s = snap.t, st.sit_s
+            out.append(Event(PROLONGED_SIT, snap.room, p.id, snap.t, st.sit_t0, conf,
+                             {"location": p.location, "sit_s": st.sit_s}))
 
     def _step(self, snap: RoomSnapshot, p, st: _PersonEvents) -> list[Event]:
         cfg = self.cfg
         st.clock += snap.dt
         now = st.clock
-        st.sitting_now = p.posture == SITTING
+        after_pause, st.after_pause = st.after_pause, False
         # confirmed labels for the evidence, raw posture to know what was seen;
         # a held person (missed detection) repeats its last sighting's labels
         st.history.append((now, snap.t, p.posture, p.posture_raw, p.motion))
@@ -359,7 +378,7 @@ class EventDetector:
 
         # ---- prolonged sit (only in the rooms of sit.rooms, design 0)
         if self.judges_sit(snap.room):
-            self._step_sit(snap, p, st, now, conf, out)
+            self._step_sit(snap, p, st, now, conf, out, after_pause)
 
         # ---- inactivity
         if p.motion == UNKNOWN:

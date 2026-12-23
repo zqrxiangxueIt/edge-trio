@@ -1,13 +1,18 @@
 """RoomState: present / hold / empty / unknown, per-track state, and the debounce
 of "nobody" (docs/design.md 3.2), on synthetic records."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from types import SimpleNamespace
 
 import synth_pose as sp
+from common.protocol import decode_obs_message
+from common.tracker import iou
 from pc.activity.location import Zone
 from pc.activity.posture import PostureConfig, classify_frame
+from pc.records import Recording
 from pc.activity.room import EMPTY, HOLD, PRESENT, UNKNOWN, RoomConfig, RoomState
 
 STAND = sp.standing_front()
@@ -89,20 +94,22 @@ def test_seen_again_during_the_hold_is_the_same_track():
 def test_nobody_only_after_person_lost_s():
     room = make()
     feed(room, 0.0, 1.0, lambda t: [rec(1, STAND)])
-    snap = feed(room, 1.0, 1.9, lambda t: [])          # 19 empty records: 1.9 s
+    snap = feed(room, 1.0, 4.9, lambda t: [])          # 49 empty records: 4.9 s
     assert snap.occupancy == HOLD and len(snap.persons) == 1
-    snap = room.update(3.0, [])                       # the 20th: lost_s = 2.0
+    snap = room.update(6.0, [])                       # the 50th: lost_s = 5.0
     assert snap.occupancy == EMPTY and snap.persons == ()
     assert snap.last_person_t == pytest.approx(1.0)   # when the person was last seen
 
 
-def test_keepalive_cadence_two_empties_already_mean_nobody():
-    """Design 3.2's known limitation: at one record per second, two empty records in a
-    row are 2.0 s of not seeing anyone, which is person_lost_s."""
+def test_keepalive_cadence_five_empties_mean_nobody():
+    """Design 3.2's known limitation, counted in fives since person.lost_s went from 2 s
+    to 5 s (2026-12-23): at one record per second, five empty records in a row are
+    5.0 s of not seeing anyone, which is person_lost_s."""
     room = make()
     room.update(0.0, [rec(1, STAND)])
-    assert room.update(1.0, []).occupancy == HOLD
-    assert room.update(2.0, []).occupancy == EMPTY
+    for t in (1.0, 2.0, 3.0, 4.0):
+        assert room.update(t, []).occupancy == HOLD
+    assert room.update(5.0, []).occupancy == EMPTY
 
 
 def test_occupancy_s_counts_seconds_in_the_state():
@@ -191,7 +198,7 @@ def test_multi_person_flag_needs_two_seconds():
     assert room.snapshot().multi_person is False
     feed(room, 0.5, 1.6, lambda t: [rec(1, STAND), rec(2, SIT, SIT_BOX)])
     assert room.snapshot().multi_person is True
-    feed(room, 2.1, 2.1, lambda t: [rec(1, STAND)])   # person 2 gone for good
+    feed(room, 2.1, 5.5, lambda t: [rec(1, STAND)])   # person 2 gone for good (person_lost_s 5 s)
     assert room.snapshot().multi_person is False
     assert [p.id for p in room.snapshot().persons] == [1]
 
@@ -483,13 +490,15 @@ def test_reconfigure_applies_the_hysteresis_hold_to_the_people_already_tracked()
     """Review 2026-12-23: posture.hold_s / motion.hold_s were read only when a person
     first appeared, so a track kept its old hold after /api/config changed the key."""
     from pc.activity.motion import MotionConfig
-    room = make(posture_cfg=PostureConfig(hold_s=5.0), motion_cfg=MotionConfig(hold_s=4.0))
+    # first_s 0: the first label waits for the hold too, as before 2026-12-23 (the default 0.3
+    # would confirm it after 0.3 s and take this test's first assertion with it)
+    room = make(posture_cfg=PostureConfig(hold_s=5.0, first_s=0.0), motion_cfg=MotionConfig(hold_s=4.0))
     snap = feed(room, 0.0, 1.0, lambda t: [rec(1, STAND)])            # one second of standing: under the 5 s hold
     assert snap.persons[0].posture == UNKNOWN and snap.persons[0].motion == UNKNOWN
     tr = room._tracks[1]
-    assert tr._posture._hy.hold_s == 5.0 and tr._motion._hy.hold_s == 4.0
+    assert tr._posture._hy.hold_s == 5.0 and tr._posture._hy.first_s == 0.0 and tr._motion._hy.hold_s == 4.0
     room.reconfigure(posture_cfg=PostureConfig(hold_s=0.0), motion_cfg=MotionConfig(hold_s=0.0))
-    assert tr._posture._hy.hold_s == 0.0 and tr._motion._hy.hold_s == 0.0
+    assert tr._posture._hy.hold_s == 0.0 and tr._posture._hy.first_s == 0.3 and tr._motion._hy.hold_s == 0.0
     snap = feed(room, 1.0, 0.5, lambda t: [rec(1, STAND)])            # the next records are judged with the new hold
     assert snap.persons[0].posture == "standing" and snap.persons[0].motion == "still"
     room.reconfigure(posture_cfg=PostureConfig(hold_s=100.0))        # and a longer hold holds the label again
@@ -498,3 +507,177 @@ def test_reconfigure_applies_the_hysteresis_hold_to_the_people_already_tracked()
     room.reconfigure(posture_cfg=PostureConfig(hold_s=0.0))
     snap = feed(room, 2.5, 0.3, lambda t: [rec(1, SIT, SIT_BOX)])
     assert snap.persons[0].posture == "sitting"
+
+
+# ------------------------------------------- second boxes and re-numbered ids
+
+BOX = sp.box_of(STAND)
+INNER = [BOX[0] + 8, BOX[1] + 4, BOX[2] - 8, BOX[1] + 98]      # the person's upper half: a second box on them
+FAR = sp.shifted(STAND, dx=300.0)                              # somebody 300 px away
+
+
+def test_a_second_box_on_a_person_of_the_same_record_is_not_a_new_track():
+    """B's tracker gave one person two ids in 3 records of the desk_walk replay (IoU
+    0.33-0.37 with the person's own box) and each second id lived on as a held ghost.
+    A new id whose box overlaps a person kept in the same record by IoU >= room.dup_iou
+    is dropped; persons the room already tracks are kept whatever overlaps them."""
+    assert 0.3 <= iou(BOX, INNER) < 0.5
+    room = make()
+    feed(room, 0.0, 1.0, lambda t: [rec(1, STAND)])
+    snap = room.update(1.1, [rec(1, STAND), rec(2, STAND, INNER)])
+    assert [p.id for p in snap.persons] == [1] and room.duplicates == 1 and snap.multi_person is False
+    snap = room.update(1.2, [rec(2, STAND, INNER), rec(1, STAND)])      # whatever the order
+    assert [p.id for p in snap.persons] == [1] and room.duplicates == 2
+    snap = room.update(1.3, [rec(1, STAND), rec(3, FAR)])               # somebody else, away from the first
+    assert [p.id for p in snap.persons] == [1, 3] and room.duplicates == 2
+    snap = feed(room, 1.4, 1.0, lambda t: [rec(1, STAND), rec(3, STAND, BOX)])   # two TRACKED people overlapping
+    assert [p.id for p in snap.persons] == [1, 3] and room.duplicates == 2    # are two people
+    room = make()
+    snap = room.update(0.0, [rec(7, STAND), rec(9, STAND, INNER)])      # the room's first record: both new
+    assert [p.id for p in snap.persons] == [7] and room.duplicates == 1
+
+
+def test_a_person_back_under_a_new_id_continues_the_track():
+    """B's tracker keeps an id for 2 s, person.lost_s is 5: after a missed detection of
+    2-5 s the same person comes back under an id the room does not know.  Its box
+    overlaps the held track, so it goes on as that track -- no new person, no second
+    "unknown" second, the sit timer and history intact."""
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    assert room.snapshot().occupancy == HOLD
+    snap = room.update(3.6, [rec(2, STAND)])
+    (p,) = snap.persons
+    assert p.id == 1 and p.first_seen_t == 0.0 and p.held is False and p.posture == "standing"
+    assert p.posture_raw == "standing" and room.adopted == 1 and snap.multi_person is False
+    snap = room.update(3.7, [rec(2, STAND)])                            # the records after need no test
+    assert [q.id for q in snap.persons] == [1] and room.adopted == 1
+    snap = room.update(3.8, [rec(1, STAND)])                            # B's old id again (never happens): the same track
+    assert [q.id for q in snap.persons] == [1]
+
+
+def test_after_an_outage_the_new_id_continues_the_track_that_was_there():
+    """No records for 10 s (the link down): the time counts for nothing, and the person
+    back under a new id is the one that was there."""
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    snap = room.update(12.0, [rec(2, STAND)])
+    assert snap.dt == 0.0
+    assert [p.id for p in snap.persons] == [1] and snap.persons[0].first_seen_t == 0.0
+    snap = room.update(12.1, [rec(2, STAND)])
+    assert snap.dt == pytest.approx(0.1) and [p.id for p in snap.persons] == [1]
+
+
+def test_a_new_id_that_overlaps_nobody_absent_is_a_new_person():
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    snap = room.update(3.6, [rec(2, FAR)])                              # 300 px away from the held track
+    assert sorted(p.id for p in snap.persons) == [1, 2] and room.adopted == 0
+    assert snap.persons[1].first_seen_t == 3.6
+
+
+def test_the_continuation_needs_room_adopt_iou():
+    moved = sp.shifted(STAND, dx=40.0)                                  # IoU 0.47 with the last box
+    assert 0.3 <= iou(BOX, sp.box_of(moved)) < 0.6
+    for thr, same in ((0.3, True), (0.6, False)):
+        room = make(cfg=RoomConfig(adopt_iou=thr))
+        feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+        feed(room, 2.0, 1.5, lambda t: [])
+        snap = room.update(3.6, [rec(2, moved)])
+        # adopted: the one track.  Not adopted: the new id is a second person and the old track is
+        # still held (for person_lost_s), as before the continuation existed
+        assert [p.id for p in snap.persons] == ([1] if same else [1, 2]) and room.adopted == int(same)
+        assert snap.persons[0].held is (not same)            # track 1: observed again, or still held
+
+
+def test_the_continuation_ends_with_the_track():
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    room.update(3.6, [rec(2, STAND)])
+    assert room.adopted == 1 and room._alias == {2: 1}
+    feed(room, 3.6, 5.2, lambda t: [])                                  # gone for good: over person_lost_s
+    assert room.snapshot().occupancy == EMPTY and room._alias == {}
+    snap = room.update(8.9, [rec(2, STAND)])                            # back: a new person, the clock starts over
+    assert [p.id for p in snap.persons] == [2] and snap.persons[0].first_seen_t == 8.9
+    assert snap.persons[0].posture == UNKNOWN and room.adopted == 1    # its first record: not confirmed yet
+    # a session change forgets the alias too
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    room.update(3.6, [rec(2, STAND)])
+    assert room._alias == {2: 1}
+    room.reset()
+    assert room._alias == {}
+
+
+def test_one_track_takes_one_new_id_and_the_boxes_decide_which():
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    snap = room.update(3.6, [rec(2, STAND), rec(3, STAND, INNER)])      # two new ids on one person
+    assert [p.id for p in snap.persons] == [1] and room.adopted == 1 and room.duplicates == 1
+    room = make()
+    feed(room, 0.0, 2.0, lambda t: [rec(1, STAND), rec(2, FAR)])
+    feed(room, 2.0, 1.5, lambda t: [])
+    snap = room.update(3.6, [rec(3, FAR), rec(4, STAND)])               # both back, ids crossed
+    assert sorted(p.id for p in snap.persons) == [1, 2] and room.adopted == 2
+    assert [(p.id, p.first_seen_t) for p in snap.persons] == [(1, 0.0), (2, 0.0)]
+
+
+def test_default_thresholds_of_the_room_and_the_motion_smoothing():
+    """room.kps_beta 0.05 -> 0 and the motion classifier's own smoothing (2026-12-23,
+    measured on the desk_walk replay: see RoomConfig and MotionConfig)."""
+    from pc.activity.motion import MotionConfig
+    cfg = RoomConfig()
+    assert cfg.person_lost_s == 5.0 and cfg.kps_min_cutoff == 1.5 and cfg.kps_beta == 0.0
+    assert cfg.dup_iou == 0.3 and cfg.adopt_iou == 0.3
+    m = MotionConfig()
+    assert m.kps_min_cutoff == 0.5 and m.kps_beta == 0.0 and m.active_speed == 0.3
+    room = make()
+    feed(room, 0.0, 0.5, lambda t: [rec(1, STAND)])
+    tr = room._tracks[1]
+    assert tr._smoother._fx[0].min_cutoff == 1.5 and tr._smoother._fx[0].beta == 0.0
+    assert tr._m_smoother._fx[0].min_cutoff == 0.5 and tr._m_smoother._fx[0].beta == 0.0
+    room.reconfigure(motion_cfg=MotionConfig(kps_min_cutoff=0.9, kps_beta=0.1))
+    assert tr._m_smoother._fx[0].min_cutoff == 0.9 and tr._m_smoother._fx[0].beta == 0.1
+    for bad in ({"dup_iou": 0.0}, {"dup_iou": 1.5}, {"adopt_iou": 0.0}, {"adopt_iou": 1.01}):
+        with pytest.raises(ValueError):
+            RoomConfig(**bad)
+    with pytest.raises(ValueError):
+        MotionConfig(kps_min_cutoff=0.0)
+
+
+def test_the_duplicate_boxes_of_the_replay_leave_no_ghost():
+    """The three records of the desk_walk replay in which B's tracker gave one person two ids
+    (tests/fixtures/desk_walk_duplicate_boxes.jsonl: each is preceded by the record before it,
+    so the person's own track exists; IoU 0.35, 0.37, 0.33 with the person's own box).  Each
+    second id used to live on as a held "ghost" with a posture of its own."""
+    path = Path(__file__).resolve().parent / "fixtures" / "desk_walk_duplicate_boxes.jsonl"
+    recording = Recording(path)                                     # its comment lines are skipped as bad ones
+    assert recording.bad_lines == sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("#"))
+    assert len(recording) == 7
+    recs = [decode_obs_message(parts) for parts, _ in recording.messages]
+    assert [(r.seq, [p.id for p in r.persons]) for r in recs] == [
+        (85, [1]), (86, [1, 2]), (87, [1]), (1062, [3]), (1063, [3, 4]), (1064, [3, 4]), (1065, [3])]
+    room = make(zones=[])
+    for r in recs[:3]:
+        snap = room.update(r.t_cap, r.persons, frame_h=r.h)
+    assert [p.id for p in snap.persons] == [1] and room.duplicates == 1
+    for r in recs[3:]:
+        snap = room.update(r.t_cap, r.persons, frame_h=r.h)
+    assert [p.id for p in snap.persons] == [3] and room.duplicates == 3
+
+
+def test_records_lost_in_transit_make_the_interval_nobody_s_for_the_labels():
+    """``lost`` (the pipeline passes it when records B sent never arrived, a gap in seq): the
+    time still counts (design 6), but the interval is not the previous frame's -- one frame of
+    another label before the gap plus the first frame after it must not confirm that label."""
+    sit = sp.sitting_side()
+    for lost, label in ((False, "sitting"), (True, "standing")):
+        room = make()
+        feed(room, 0.0, 2.0, lambda t: [rec(1, STAND)])
+        room.update(2.1, [rec(1, sit)])                               # one frame of sitting
+        snap = room.update(4.1, [rec(1, sit)], lost=lost)             # 2 s later (records missing in between)
+        assert snap.persons[0].posture == label and snap.dt == pytest.approx(2.0)   # clamped time, counted

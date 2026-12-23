@@ -216,12 +216,19 @@ def test_iou_threshold_decides_whether_a_moved_box_is_still_the_same_person():
     assert high.update([moved], 0.066)[0][0] != first
 
 
-def test_max_age_s_is_the_pc_person_lost_s():
-    """design.md 3.2: the tracker's max_age_s and the PC's person.lost_s are one number."""
+def test_the_tracker_max_age_is_the_one_definition_and_shorter_than_the_pc_hold():
+    """design.md 3.2 said the tracker's max_age_s and the PC's person.lost_s were one number
+    (2 s).  Since 2026-12-23 the PC holds a person for person.lost_s = 5 s (a missed
+    detection of 2-5 s or an outage must not drop the sit timer) while B's tracker keeps an
+    id for max_age_s = 2 s: after 2-5 s the person comes back under a NEW id and the PC
+    continues them onto the old track by box (pc/activity/room.py, _continue_ids; the
+    continuation is tested in tests/test_room.py).  The tracker's value stays the one
+    definition; the PC's hold must be at least it, or there would be nothing to continue."""
     from pc.activity.room import RoomConfig
-    assert T.PERSON_LOST_S == RoomConfig().person_lost_s == Tracker().max_age_s == 2.0
+    assert T.PERSON_LOST_S == Tracker().max_age_s == 2.0
+    assert RoomConfig().person_lost_s == 5.0 and RoomConfig().person_lost_s >= T.PERSON_LOST_S
     from pc.activity import DEFAULT_KEYS
-    assert DEFAULT_KEYS["person.lost_s"] == T.PERSON_LOST_S
+    assert DEFAULT_KEYS["person.lost_s"] == RoomConfig().person_lost_s
 
 
 def test_pure_python_310_syntax():

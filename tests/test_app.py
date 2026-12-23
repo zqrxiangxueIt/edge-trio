@@ -683,7 +683,8 @@ def test_status_follows_a_real_pipeline_fed_synthetic_records(tmpdir):
         room = st_json["rooms"]["room1"]
         assert room["state"] == "present" and room["unclocked"] is False
         (p,) = room["persons"]
-        assert p["posture"] == "sitting" and p["motion"] == "still" and p["sit_s"] == pytest.approx(64.0, abs=0.5)
+        # 64.7: the first label confirms after posture.first_s (0.3 s), the alert came at 60.3 s
+        assert p["posture"] == "sitting" and p["motion"] == "still" and p["sit_s"] == pytest.approx(64.7, abs=0.5)
         assert len(p["kps"]) == 17 and p["kps"][0][2] > 0 and p["kps"][1] == [-1.0, -1.0, 0.0]   # visible, and invisible as on the wire
         assert p["box"][2] > p["box"][0]
         (alert,) = st_json["sit_alerts"]

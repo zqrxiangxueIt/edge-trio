@@ -253,17 +253,22 @@ def test_the_start_and_stop_scripts_say_what_the_design_asks():
 
     a = start_a_script("edge_trio", "/home/pi/venv/bin/python")
     b = start_b_script("/root/edge_trio", "tcp://10.0.0.2:5555")
-    # A: raw mode from the camera, bound on every interface (design 0, 3.1); B: the bridge with A's address
+    # A: raw mode from the camera, bound on every interface (design 0, 3.1), every other frame since
+    # 2026-12-23 (design 4.1: B's target_fps of 15 uses half of the camera's 30 a second); B: the bridge
+    # with A's address
     assert words("/home/pi/venv/bin/python", "-m", "a_edge.edge_main", "--source", "camera", "--mode", "raw",
-                 "--bind", "tcp://0.0.0.0:5555") in a
+                 "--bind", "tcp://0.0.0.0:5555", "--sample-every", "2") in a
+    assert a.count("--sample-every") == 1
     assert words("python3", "-m", "b_edge.bridge_main", "--pi-stream", "tcp://10.0.0.2:5555") in b
     assert '"$HOME/edge_trio"' in a and "/root/edge_trio" in b               # pi_dir is relative to the home directory
     assert "setsid nohup sh -c" in a and "2>&1 < /dev/null &" in a and "edge.log" in a   # detached, output in a log
     assert "[ -x " in b and "b_edge/bpu_server/bpu_server" in b               # design 4.3: the binary is checked first
     assert "bridge.log" in b and "bridge.pid" in b
-    # extra arguments go in as words of their own
+    # extra arguments go in as words of their own; --sample-every replaces A's default instead of doubling it
     assert words("--throttle-tol", "0.007") in start_b_script("/r", "tcp://h:5555", ["--throttle-tol", "0.007"])
     assert words("--width", "1280") in start_a_script("/r", "/x/python", ["--width", "1280"])
+    every_one = start_a_script("/r", "/x/python", ["--sample-every", "1"])
+    assert words("--sample-every", "1") in every_one and every_one.count("--sample-every") == 1
     # A's streamer is found again through the [.] pattern, never through the plain text (board-notes.md 1.6)
     stop_a, stop_b = stop_a_script("edge_trio"), stop_b_script("/root/edge_trio")
     assert f"pkill -f '{A_PATTERN}'" in stop_a and f"pkill -9 -f '{A_PATTERN}'" in stop_a and "a_edge.edge_main" not in stop_a

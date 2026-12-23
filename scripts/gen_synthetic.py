@@ -21,8 +21,9 @@ What can be made wrong on purpose:
 
 Empty records are thinned to --empty-fps (default 1/s) the way B does it
 (design 3.2): the first empty record after a person goes at once, then one a
-second.  With person.lost_s at 2 s that means two empty records already read
-as "nobody" -- the limitation design 3.2 names.
+second.  With person.lost_s at 5 s (2 s before 2026-12-23) that means five
+empty records already read as "nobody" (two before) -- the limitation design
+3.2 names.
 
 Times: --t0 (default: now minus the duration) is the first frame's t_cap on
 B's clock; t_proc = t_cap + --proc-ms; the recorded receive time is t_proc

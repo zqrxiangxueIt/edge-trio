@@ -1,0 +1,10 @@
+data\obs_smoke\x3impl_smoke_def2.jsonl (room1), off_bp -2.0480 s
+latency: 300 records, 300 with a person, 0 without t_cap
+  A -> B transport (slack), ms       n   299  p50    16.6  p95    18.7  p99    21.1  p99.9    22.6  max    22.9, over 60 ms: 0
+  B -> PC hop, ms                    n   300  p50    24.5  p95    30.7  p99    40.7  p99.9    69.9  max    77.5, over 60 ms: 1
+  to the PC (t_rx - t_cap), ms       n   300  p50    77.6  p95    86.4  p99    91.9  p99.9   123.1  max   131.4, over 60 ms: 300
+  B's clock: t_proc - t_cap, ms      n   300  p50    52.9  p95    57.7  p99    61.5  p99.9    64.3  max    64.4, over 60 ms: 6
+  b_ms p50 / p95 / p99 / max: dec 9.6 / 11.6 / 12.1 / 13.1, pipe 7.1 / 9.7 / 12.7 / 15.4, body 15.6 / 17.5 / 18.6 / 19.6, post 3.5 / 4.6 / 6.4 / 8.1, total 36.5 / 41.0 / 42.8 / 46.3
+  a_seq gaps, consecutive records with a person: {'1': 299} (A sends every 1 frame(s)); all consecutive records: {'1': 299}
+  visible keypoints per person, median: 16.0
+B's status: no status.jsonl beside the recording

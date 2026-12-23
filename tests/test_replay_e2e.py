@@ -136,12 +136,31 @@ def test_the_replay_in_order_and_clean_afterwards():
         assert pipeline[pipeline.index("--control") + 1] == "tcp://x3.example:5558"
         edge = fake.argvs[2]
         assert edge[edge.index("--bind") + 1] == "tcp://0.0.0.0:5555" and edge[edge.index("--mode") + 1] == "raw"
+        assert edge[edge.index("--sample-every") + 1] == "2" and "--handout-ts" not in edge   # as the Pi sends since 2026-12-23
         assert fake.scripts[1].count("--no-room2") == 1 and "tcp://192.0.2.10:5555" in fake.scripts[1]
+        assert "--throttle-tol" not in fake.scripts[1]                                   # the bridge's own default
         summary = json.loads((rep.dir / "summary.json").read_text(encoding="utf-8"))
         assert summary["board_after"] == {"processes": [], "ports": []} and "error" not in summary
         assert summary["a_is"].startswith("the PC") and summary["exit_codes"] == {"record": 0, "pipeline": 0, "edge": 0}
+        assert summary["a_sample_every"] == 2 and summary["b_throttle_tol"] == "bridge default"
+        assert "planned time" in summary["a_ts_capture"]
         assert abs(summary["duration_s"] - (39 / 30 + 12)) < 0.1            # the clip's length plus the tail
         assert (rep.dir / "bridge.log").read_text(encoding="utf-8") == "bridge log line\n"
+
+
+def test_the_replay_before_2026_12_23_can_still_be_asked_for():
+    """A at 30 frames a second stamping the hand-out time, B's throttle tolerance of
+    that morning: what the baseline replay ran with (docs/benchmarks.md)."""
+    with tempfile.TemporaryDirectory() as d:
+        fake = Fake()
+        rep = make(Path(d), fake, a_sample_every=1, a_handout_ts=True, throttle_tol=0.007)
+        assert rep.run() == 0
+        edge = fake.argvs[2]
+        assert edge[edge.index("--sample-every") + 1] == "1" and "--handout-ts" in edge
+        assert fake.scripts[1].count("--throttle-tol 0.007") == 1 and fake.scripts[1].count("--no-room2") == 1
+        summary = json.loads((rep.dir / "summary.json").read_text(encoding="utf-8"))
+        assert (summary["a_sample_every"], summary["b_throttle_tol"]) == (1, 0.007) and "handed out" in summary["a_ts_capture"]
+    assert X.main(["--a-sample-every", "0"]) == 2 and X.main(["--throttle-tol", "0"]) == 2
 
 
 def test_a_busy_board_is_left_alone():

@@ -1,8 +1,9 @@
 """Timeline: segments of constant labels and the time usage, counted on the
 room's clamped dt (design 5.1, 5.3, 5.5, 6), on RoomState snapshots.
 
-The labels warm up (the posture's 1 s hold, then the motion window), so the
-first second of a new person is posture unknown, and standing/still settles
+The labels warm up (the posture's first label needs posture.first_s, 0.3 s,
+since 2026-12-23 -- it was the 1 s hold --, then the motion window), so the
+first 0.3 s of a new person is posture unknown, and standing/still settles
 about 1.6 s in.  The tests take that as given.
 """
 
@@ -53,7 +54,7 @@ def test_one_person_segments_follow_the_warm_up_and_the_settled_labels():
     assert all(a.t_end == pytest.approx(b.t_start) for a, b in zip(chain, chain[1:]))
     assert chain[0].t_start == 0.0 and open_.t_end == pytest.approx(2.0)
     s = tl.stats()
-    assert s["unknown_s"] == pytest.approx(1.0) and s["stand_s"] == pytest.approx(1.0)
+    assert s["unknown_s"] == pytest.approx(0.3, abs=0.08) and s["stand_s"] == pytest.approx(1.7, abs=0.08)
     assert sum(s[k] for k in ("sit_s", "stand_s", "other_s", "unknown_s")) == pytest.approx(2.0)
     assert s["dwell_s"] == {"room1": pytest.approx(2.0)}
 
@@ -70,7 +71,8 @@ def test_a_label_change_closes_the_old_segment_at_the_record_and_opens_the_new()
     assert all(a.t_end == pytest.approx(b.t_start) for a, b in zip(chain, chain[1:]))
     assert old.t_end >= 2.0 and open_.t_start > old.t_end
     s = tl.stats()
-    assert s["stand_s"] == pytest.approx(2.1) and s["sit_s"] == pytest.approx(0.9)   # 1.0 s of warm-up is unknown
+    assert s["stand_s"] == pytest.approx(2.8, abs=0.1) and s["sit_s"] == pytest.approx(0.9, abs=0.1)   # 0.3 s unknown,
+    # 1.0 s of sitting before the label follows (its hold)
     assert sum(s[k] for k in ("sit_s", "stand_s", "other_s", "unknown_s")) == pytest.approx(4.0)
 
 
@@ -187,15 +189,85 @@ def test_a_clock_step_backwards_ends_the_segment():
     assert tl.open_segments()[0].t_start == pytest.approx(1.0)  # a new one, nothing counted
 
 
-def test_a_person_that_is_gone_keeps_the_interval_up_to_the_record_that_dropped_them():
+def test_a_person_that_is_gone_ends_at_their_last_sighting_and_the_hold_is_given_back():
+    """The hold is booked as it comes (design 3.2: the timers must not notice a missed
+    detection); when the room decides "nobody" the person was never seen again in that
+    segment: it ends at the last sighting and the held seconds come out of the segment,
+    the usage and the dwell (2026-12-23; they used to stay in: about person.lost_s per
+    departure, shown as a person who was not there)."""
     st, tl = make()
     drive(st, tl, 0.0, 2.0, lambda t: [rec(1, STAND)])
-    duration = tl.open_segments()[0].duration
-    for t in sp.times(2.0, 2.0, FPS):                            # 2 s of empties: held, then dropped
+    seen = tl.stats()["stand_s"]                                 # all of the person's standing time so far
+    seg = tl.open_segments()[0]                                  # ... the standing/still segment is the last piece of it
+    own = seg.duration
+    for t in sp.times(2.0, 1.0, FPS)[1:]:                        # 1 s of empties: held, booked as standing
+        tl.update(st.update(t, [], rx=t + 100.0))
+    assert st.snapshot().occupancy == "hold" and tl.open_segments() == (seg,)
+    assert seg.duration == pytest.approx(own + 1.0) and tl.stats()["stand_s"] == pytest.approx(seen + 1.0)
+    for t in sp.times(3.0, 4.5, FPS)[1:]:                        # on past person.lost_s (5 s): dropped
         tl.update(st.update(t, [], rx=t + 100.0))
     assert st.snapshot().occupancy == "empty" and tl.open_segments() == ()
     (seg,) = still_standings(tl)
-    assert seg.duration == pytest.approx(duration + 2.0) and seg.t_end == pytest.approx(4.0)
+    assert seg.t_end == pytest.approx(2.0)                       # the last sighting, not the record that dropped them
+    assert seg.duration == pytest.approx(own) and seg.duration <= seg.t_end - seg.t_start + 1e-9
+    s = tl.stats()
+    assert s["stand_s"] == pytest.approx(seen, abs=1e-6)              # exactly what it was at the last sighting
+    assert s["dwell_s"] == {"room1": pytest.approx(2.0)}
+    assert seg.row()["t_end"] == pytest.approx(2.0)              # what the history stores
+
+
+def test_a_hold_that_ends_with_a_sighting_stays_in_the_usage():
+    st, tl = make()
+    drive(st, tl, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    seen = tl.stats()["stand_s"]
+    for t in sp.times(2.0, 4.0, FPS)[1:]:
+        tl.update(st.update(t, [], rx=t + 100.0))
+    drive(st, tl, 6.0, 1.0, lambda t: [rec(1, STAND)])           # seen again before person_lost_s
+    s = tl.stats()
+    assert s["stand_s"] == pytest.approx(seen + 5.0, abs=0.1) and s["dwell_s"] == {"room1": pytest.approx(7.0)}
+
+
+def test_the_trailing_hold_is_given_back_when_the_room_goes_unknown_or_the_session_ends():
+    st, tl = make()
+    drive(st, tl, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    seen = tl.stats()["stand_s"]
+    own = tl.open_segments()[0].duration                         # the standing/still segment before the hold
+    for t in sp.times(2.0, 1.0, FPS)[1:]:
+        tl.update(st.update(t, [], rx=t + 100.0))
+    closed = tl.close_room("room1")                              # the room fell silent while they were held
+    (seg,) = closed
+    assert seg.t_end == pytest.approx(2.0) and seg.duration == pytest.approx(own)
+    assert tl.stats()["stand_s"] == pytest.approx(seen, abs=1e-6)
+    assert tl.stats()["dwell_s"] == {"room1": pytest.approx(2.0)}
+    st2, tl2 = make()
+    drive(st2, tl2, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    before = tl2.stats()
+    for t in sp.times(2.0, 1.0, FPS)[1:]:
+        tl2.update(st2.update(t, [], rx=t + 100.0))
+    (seg,) = tl2.close_all()                                     # the session ends while they are held
+    after = tl2.stats()
+    assert seg.t_end == pytest.approx(2.0) and after["person_s"] == pytest.approx(before["person_s"], abs=1e-6)
+    assert after["dwell_s"] == {"room1": pytest.approx(2.0)}
+
+
+def test_a_held_person_starting_a_segment_after_a_gap_claims_nothing_before_it():
+    """The room was unknown while the person was already missing; when records resume the
+    held person gets a segment from that record on, and being dropped later files a
+    zero-length segment at its start instead of reaching back before the gap."""
+    st, tl = make()
+    drive(st, tl, 0.0, 2.0, lambda t: [rec(1, STAND)])
+    before = tl.stats()
+    snap = st.update(12.0, [], rx=112.0)                         # 10 s of silence: the room was unknown
+    assert snap.occupancy == "hold" and snap.dt == 0.0
+    tl.update(snap)
+    (open_,) = tl.open_segments()
+    assert open_.t_start == pytest.approx(12.0)
+    for t in sp.times(12.0, 5.2, FPS)[1:]:
+        tl.update(st.update(t, [], rx=t + 100.0))
+    assert st.snapshot().occupancy == "empty"
+    last = tl.segments[-1]
+    assert last.t_start == pytest.approx(12.0) and last.t_end == pytest.approx(12.0) and last.duration == 0.0
+    assert tl.stats()["person_s"] == pytest.approx(before["person_s"], abs=1e-6)   # nothing before the gap is claimed
 
 
 def test_the_generation_change_after_a_long_unknown_closes_the_segments():

@@ -17,9 +17,11 @@ for a moment gets the same id back; after that the track is forgotten and the
 next sighting is a new id.
 
 ``max_age_s`` and the PC's ``person.lost_s`` (pc/activity/room.py,
-RoomConfig.person_lost_s) are the same number: ``PERSON_LOST_S`` below is the
-one definition of the provisional value, and the PC holds a person for exactly
-as long as this tracker keeps matching them.
+RoomConfig.person_lost_s) used to be the same number.  Since 2026-12-23 the PC holds
+a person longer (5 s) than this tracker keeps a track (``PERSON_LOST_S`` below, 2 s):
+after a miss of more than ``max_age_s`` a sighting gets a new id here, and the PC
+re-attaches it to the old track by box overlap (design.md 0 and 5.3), so the person
+keeps their label and sit time across misses of up to ``person.lost_s``.
 
 Time: ``t`` must not run backwards for the ageing to be right; when it does
 (a clock stepped by NTP) ages are clamped at 0, so no track dies of it.  A
@@ -36,8 +38,9 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-# person.lost_s, provisional (design.md 3.2).  pc/activity/room.py carries the
-# same default; tests/test_tracker.py checks the two agree.
+# The tracker's max_age_s: how long an unmatched track keeps its id.  It stays at the
+# old person.lost_s (2 s) now that the PC's person.lost_s is 5 s (pc/activity/room.py,
+# 2026-12-23); tests/test_tracker.py pins this value and that age.
 PERSON_LOST_S = 2.0
 # An overlap of a third is the same person between two records a frame apart
 # (SORT's default); less is a new track.  Provisional, not tuned.

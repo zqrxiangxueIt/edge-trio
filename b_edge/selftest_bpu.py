@@ -2,11 +2,19 @@
 
     python3 b_edge/selftest_bpu.py [--data DIR] [--out DIR] [--gpu-ref FILE] [--vendor-ref FILE]
         [--review FILE] [--model PATH] [--ssd PATH] [--repeats 200] [--no-dual] [--no-ssd]
+        [--kps-conf-min CONF]
         (on the board; needs the BPU to itself)
     python3 b_edge/selftest_bpu.py --results FILE [--data DIR] [--out DIR] [--gpu-ref FILE]
-        [--vendor-ref FILE]
+        [--vendor-ref FILE] [--kps-conf-min CONF]
         (anywhere, no BPU: the gates that need only keypoints, evaluated from a
         recorded <out>/bpu_results.jsonl; writes <out>/gates_offline.json)
+
+``--kps-conf-min``: the B config value kps_conf_min (design.md 3.2) the gates
+take, BPU points not above it being invisible.  The default is the protocol's
+(``common.protocol.KPS_CONF_MIN_DEFAULT``, 0.40 since 2026-12-23, design.md
+4.7); a record made on the board with another value is reproduced by giving
+that value.  The record written (``gates.json`` / ``gates_offline.json``) says
+which value it was evaluated with (``kps_conf_min``).
 
 Exit codes -- 0 means every gate below was evaluated on this run and passed:
   0  all gates PASS
@@ -103,13 +111,16 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
 from b_edge import bpu, decoders, nv12  # noqa: E402
+from common.protocol import KPS_CONF_MIN_DEFAULT  # noqa: E402
 
 # ---- gates (design.md 4.7, the "暂定" values as written there) -----------------
 MIN_IMAGES = 20              # 基本可用: at least 20 (full-body) samples
 USABLE_RATE = 0.80           # ... at least 80 % of them with 17 visible points
 BOX_SCORE_MIN = 0.5
 GPU_VIS_CONF = 0.5           # "GPU 可见的点（c ≥ 0.5）"
-KPS_CONF_MIN = 0.25          # B: kps_conf_min, 暂定 (design.md 3.2)
+KPS_CONF_MIN = KPS_CONF_MIN_DEFAULT   # B: kps_conf_min (design.md 3.2, 3.4; 0.40 since 2026-12-23, chosen by
+                                      # posture agreement, design.md 4.7).  --kps-conf-min evaluates a recorded
+                                      # bpu_results.jsonl at another value, e.g. the 0.25 a board run used
 KPS_CONF_MIN_GPU = 0.25      # PC: kps_conf_min_gpu, 暂定
 DECODE_TOL_PX = 0.5
 MIN_DECODE_POINTS = 57       # three persons: a decode check with nothing to compare is no pass
@@ -753,7 +764,7 @@ def evaluate_recorded(args) -> int:
             vendor_add(t["vendor"], vendor_ref[key], res["persons"])
     set_gates(gates, t, gpu_ref, vendor_ref, None, offline=True)
     out = args.out if args.out is not None else args.results.resolve().parent
-    return finish(gates, out, "gates_offline.json", results_path=args.results,
+    return finish(gates, out, "gates_offline.json", results_path=args.results, kps_conf_min=KPS_CONF_MIN,
                   evaluated=f"offline on this machine from the recorded results {args.results}: no BPU "
                             f"involved, {len(records)} results; the two gates that need the model's "
                             f"output are NOT RUN",
@@ -764,6 +775,7 @@ def evaluate_recorded(args) -> int:
 
 
 def main(argv=None) -> int:
+    global KPS_CONF_MIN
     ap = argparse.ArgumentParser(description="BPU self-test (design.md 4.7)")
     ap.add_argument("--data", type=Path, default=HERE / "selftest_data")
     ap.add_argument("--results", type=Path, default=None,
@@ -781,7 +793,23 @@ def main(argv=None) -> int:
     ap.add_argument("--repeats", type=int, default=200, help="inferences per stream in the latency table")
     ap.add_argument("--no-dual", action="store_true", help="skip the core-1 and both-cores rows")
     ap.add_argument("--no-ssd", action="store_true", help="skip the SSD rows")
+    ap.add_argument("--kps-conf-min", type=float, default=None, metavar="CONF",
+                    help="evaluate with B's kps_conf_min = CONF instead of the default (design.md 3.2, 3.4: "
+                         f"{KPS_CONF_MIN_DEFAULT}; --results with 0.25 reproduces a record made before "
+                         "2026-12-23).  The gates count a BPU point not above it as invisible; a recorded "
+                         "bpu_results.jsonl keeps every score, so the same file can be evaluated at several "
+                         "values (design.md 4.7)")
     args = ap.parse_args(argv)
+    if args.kps_conf_min is not None and not 0.0 <= args.kps_conf_min <= 1.0:
+        ap.error("--kps-conf-min is a confidence between 0 and 1")
+    KPS_CONF_MIN = KPS_CONF_MIN_DEFAULT if args.kps_conf_min is None else float(args.kps_conf_min)
+    try:
+        return run(args)
+    finally:
+        KPS_CONF_MIN = KPS_CONF_MIN_DEFAULT        # the module is reused (the tests call main again)
+
+
+def run(args) -> int:
     if args.results is not None:
         return evaluate_recorded(args)
     if args.out is None:
@@ -1021,7 +1049,7 @@ def main(argv=None) -> int:
             core1.close()
         srv.close()
 
-    return finish(gates, args.out, "gates.json", results_path=args.out / "bpu_results.jsonl",
+    return finish(gates, args.out, "gates.json", results_path=args.out / "bpu_results.jsonl", kps_conf_min=KPS_CONF_MIN,
                   evaluated=f"on the board: {len(frames)} frames in {data}, GPU reference {len(gpu_ref)} "
                             f"entries, vendor reference {len(vendor_ref)} entries")
 

@@ -14,11 +14,23 @@ the ones the live run wrote; they should be the same.
 
 Clip time: A (the PC) hands frame n out ``(ts[n] - ts[0])`` seconds after frame 0
 (``a_edge/sources.py``, by the clip's ``.ts``), and every record carries A's ``a_seq``,
-so a record's clip time is ``ts[a_seq - 1] - ts[0]`` whatever the clocks did.  The
-pipeline's times are the PC's wall clock; the origin ``T0`` (the PC time of clip time
-0) is the median of ``t_cap - off_bp - clip_time(a_seq)`` over the records, and the
-spread of that difference says how well the replay kept the recorded pace end to end
-(A's sleeps, the A -> B hop, the clock offset).
+so a record's clip time is ``ts[a_seq - 1] - ts[0]`` whatever the clocks did -- with
+``--a-sample-every k`` (summary.json; 1 before 2026-12-23, 2 since, as the Raspberry
+Pi sends) A sends every kth frame and ``a_seq`` counts the frames sent, so it is
+``ts[(a_seq - 1) k] - ts[0]``.  That holds only while A's main loop sees every frame
+of the clip: A numbers the frames it processes, not the frames the source produced
+(``a_edge/preprocess.py``), so one frame skipped because the loop was busy shifts
+every later record by k frames, and this tool cannot tell.  Nothing in the replays of
+2026-12-23 points that way (the pace error is tens of milliseconds), but it is not
+proved either; the source frame number in the frame header would make it exact.
+``ts[(a_seq - 1) k] - ts[0]``.  The pipeline's times are the PC's wall clock; the
+origin ``T0`` (the PC time of clip time 0) is the median of ``t_cap - off_bp -
+clip_time(a_seq)`` over the records, and the spread of that difference says how well
+the replay kept the recorded pace end to end (A's sleeps, the A -> B hop, the clock
+offset).  Since 2026-12-23 a replay stamps ``t_cap`` with the frame's planned time
+(``a_edge/sources.py``), so that spread is the steadiness of the clock offset and of
+A's start, no longer the jitter of handing frames out (``--a-handout-ts`` keeps the
+old meaning).
 
 The annotation is a draft (design.md 7, ``docs/dataset/annotations/<clip>_room1.csv``);
 per row this prints what the pipeline saw inside it: the share of records with a person
@@ -102,15 +114,24 @@ def room1_records(recording: Recording):
     return out
 
 
-def time_base(records, stamps: list[float], off_bp: float) -> dict:
+def source_index(a_seq: int, sample_every: int = 1) -> int | None:
+    """The clip's frame a record's ``a_seq`` stands for (0-based): A numbers the
+    frames it sends, and sends every ``sample_every``-th frame of the clip."""
+    if a_seq is None or a_seq < 1:
+        return None
+    return (a_seq - 1) * int(sample_every)
+
+
+def time_base(records, stamps: list[float], off_bp: float, sample_every: int = 1) -> dict:
     """The origin ``T0`` (PC wall clock of clip time 0) and how tightly the records sit
     on the recorded pace."""
     rel = [s - stamps[0] for s in stamps]
     diffs, t_caps = [], []
     for rec, _t_rx in records:
-        if rec.a_seq is None or not (1 <= rec.a_seq <= len(stamps)) or rec.t_cap is None:
+        i = source_index(rec.a_seq, sample_every)
+        if i is None or i >= len(stamps) or rec.t_cap is None:
             continue
-        diffs.append((rec.t_cap - off_bp) - rel[rec.a_seq - 1])
+        diffs.append((rec.t_cap - off_bp) - rel[i])
     if not diffs:
         raise ValueError("no room1 record with a_seq and t_cap: nothing to place the clip by")
     t0 = statistics.median(diffs)
@@ -120,13 +141,15 @@ def time_base(records, stamps: list[float], off_bp: float) -> dict:
                                                                      "max": round(float(max(np.abs(err))), 1)}}
 
 
-def clip_time(a_seq, stamps: list[float]) -> float | None:
-    if a_seq is None or not (1 <= a_seq <= len(stamps)):
+def clip_time(a_seq, stamps: list[float], sample_every: int = 1) -> float | None:
+    i = source_index(a_seq, sample_every)
+    if i is None or i >= len(stamps):
         return None
-    return stamps[a_seq - 1] - stamps[0]
+    return stamps[i] - stamps[0]
 
 
-def offline_trace(recording: Recording, stamps: list[float], config: dict, off_bp: float, t0: float) -> tuple[list, list, list, int]:
+def offline_trace(recording: Recording, stamps: list[float], config: dict, off_bp: float, t0: float,
+                  sample_every: int = 1) -> tuple[list, list, list, int]:
     """``(trace, segments, events, n_records)``: the recording through a fresh pipeline.
     ``trace``: one dict per room1 obs (TRACE_FIELDS); ``segments``: the timeline's
     closed segments in clip time; ``events``: the prolonged-sit alerts in clip time."""
@@ -146,7 +169,7 @@ def offline_trace(recording: Recording, stamps: list[float], config: dict, off_b
             continue
         n += 1
         snap = pipe.snapshot(now=wall - rx0, wall=wall)["rooms"]["room1"]
-        ctime = clip_time(rec.a_seq, stamps)
+        ctime = clip_time(rec.a_seq, stamps, sample_every)
         persons = snap["persons"]
         p = persons[0] if persons else None
         trace.append({
@@ -298,11 +321,15 @@ def main(argv=None) -> int:
     if not records:
         print(f"no room1 record in {args.run / 'obs.jsonl'}", file=sys.stderr)
         return 1
+    sample_every = int(summary.get("a_sample_every", 1) or 1)     # the replays before 2026-12-23 sent every frame
+    if sample_every < 1:
+        print(f"summary.json: a_sample_every {sample_every} is not a frame stride", file=sys.stderr)
+        return 2
     off_bp = args.offset if args.offset is not None else offset_from_log(args.run / "pipeline.log")
     if off_bp is None:
         print("no off_bp: none in pipeline.log and no --offset", file=sys.stderr)
         return 2
-    tb = time_base(records, stamps, off_bp)
+    tb = time_base(records, stamps, off_bp, sample_every)
     t0 = tb["t0"]
     segs_db, events_db, session = db_rows(args.run / "history.db")
     for s in segs_db:
@@ -312,7 +339,7 @@ def main(argv=None) -> int:
         e["clip_fired"] = round(e["t_start"] + e["data"].get("sit_s", 0.0) - t0, 2)   # t = t_start + sit_s
         e["clip_end"] = None if e["t_end"] is None else round(e["t_end"] - t0, 2)
 
-    report = {"run": str(args.run), "clip": clip, "off_bp_s": off_bp, "time_base": tb,
+    report = {"run": str(args.run), "clip": clip, "off_bp_s": off_bp, "time_base": tb, "a_sample_every": sample_every,
               "records_room1": len(records),
               "records_with_person": sum(1 for r, _ in records if r.persons),
               "a_seq_span": [min(r.a_seq for r, _ in records if r.a_seq), max(r.a_seq for r, _ in records if r.a_seq)],
@@ -335,7 +362,7 @@ def main(argv=None) -> int:
             except ValueError:
                 pass
             config[key] = value
-        trace, segs_off, events_off, n = offline_trace(recording, stamps, config, off_bp, t0)
+        trace, segs_off, events_off, n = offline_trace(recording, stamps, config, off_bp, t0, sample_every)
         with open(args.run / "trace.csv", "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=TRACE_FIELDS)
             w.writeheader()

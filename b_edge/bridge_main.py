@@ -18,8 +18,11 @@ worker takes the latest frame after finishing the one before it, nothing
 queues, and a frame that is overwritten before it is taken is counted in
 ``dropped``.  On top of that a worker throttles itself to ``target_fps`` on the
 capture time: a frame captured less than ``1 / target_fps`` (minus
-``THROTTLE_TOL_S``, 7 ms) after the last one it processed is skipped and not
-counted (design.md 4.1).
+``THROTTLE_TOL_S``, 15 ms) after the last one it processed is skipped and not
+counted (design.md 4.1).  ``status`` also says how many of the overwritten
+frames were due, i.e. were work a worker that kept up would have done
+(``dropped_due``, design.md 3.4), and how many frames it processed in the
+window and how many of them showed a person.
 
 What a worker measures for ``b_ms`` (design.md 3.2): ``dec`` the JPEG decode,
 ``pipe`` the NV12 conversion plus the round trip to bpu_server minus the
@@ -80,10 +83,17 @@ log = logging.getLogger("bridge")
 ROOM1, ROOM2 = P.ROOMS
 CORE_OF = {ROOM1: 0, ROOM2: 1}                 # design.md 4.1: room1 on core 0, room2 on core 1
 
-THROTTLE_TOL_S = 0.007          # design.md 4.1: tolerance on 1 / target_fps.  Was the design's 2 ms until
-                                # 2026-12-23: with A's 32 / 32 / 36 ms capture beat a 2 ms tolerance takes
-                                # every third frame of the 30 fps source (10 fps); 7 ms takes every second
-                                # (15.00 fps in both rooms, board-notes.md 1.7 and 1.8)
+THROTTLE_TOL_S = 0.015          # design.md 4.1: tolerance on 1 / target_fps.  The design first wrote 2 ms;
+                                # 2026-12-23: 7 ms, because with A's 32 / 32 / 36 ms capture beat a 2 ms tolerance
+                                # takes every third frame of the 30 fps source (10 fps) where 7 ms takes every
+                                # second (15.00 fps in both rooms, board-notes.md 1.7 and 1.8).  Later the same
+                                # day: 15 ms, the middle of the 36 and 64 ms beats.  A's ts_capture carries the
+                                # jitter of handing the frame out (on the replay of desk_walk, the PC as A:
+                                # -10.9 to +14.1 ms around the planned time, standard deviation 4.55 ms;
+                                # research-传输.md), and with 7 ms that jitter alone took the replay to 13.6 fps
+                                # where 15 ms takes it back to 15 (docs/benchmarks.md).  It stops at 15: with
+                                # that jitter 20 ms lets the occasional pair one beat apart (32-36 ms) both
+                                # through (68 times in 150 s), 25 ms and more one frame in three too many.
 EMPTY_FPS = 1.0                 # design.md 3.2, provisional
 OFFLINE_S = 3.0                 # design.md 3.2, provisional: no frame for this long = "no frame"
 STAT_WINDOW_S = 10.0            # design.md 3.4 stat_window_s, provisional
@@ -158,28 +168,40 @@ class FrameItem:
 
 class LatestSlot:
     """A slot that keeps only the newest item.  ``put`` over an item that was
-    never ``take``n counts one drop (design.md 3.4 ``dropped``)."""
+    never ``take``n counts one drop (design.md 3.4 ``dropped``) and remembers
+    the item's ``t_src``: whether that frame was *due* is for the worker to say
+    (``RoomWorker.run`` judges it with the throttle), so ``take`` hands the list
+    of the capture times overwritten since the previous ``take`` out with the
+    item.  At most ``MAX_OVERWRITTEN`` are kept: what piles up while nobody
+    takes anything is a worker that is down, and ``dropped`` still counts it."""
+
+    MAX_OVERWRITTEN = 4096
 
     def __init__(self):
         self._cond = threading.Condition()
         self._item: Optional[FrameItem] = None
         self.dropped = 0
+        self._overwritten: deque = deque()     # t_src of the items overwritten since the last take
 
     def put(self, item: FrameItem) -> None:
         with self._cond:
             if self._item is not None:
                 self.dropped += 1
+                if len(self._overwritten) < self.MAX_OVERWRITTEN:
+                    self._overwritten.append(getattr(self._item, "t_src", None))
             self._item = item
             self._cond.notify()
 
-    def take(self, timeout: Optional[float] = None) -> Optional[FrameItem]:
-        """The newest item, or None when none came within ``timeout``."""
+    def take(self, timeout: Optional[float] = None) -> Optional[tuple]:
+        """``(the newest item, [t_src of every item overwritten since the previous
+        take])``, or None when none came within ``timeout``."""
         with self._cond:
             if self._item is None:
                 if not self._cond.wait(timeout):
                     return None
             item, self._item = self._item, None
-            return item
+            overwritten, self._overwritten = list(self._overwritten), deque()
+            return item, overwritten
 
     @property
     def pending(self) -> bool:
@@ -188,18 +210,21 @@ class LatestSlot:
 
 
 def due(last_tc: Optional[float], tc: float, target_fps: float, tol_s: float = THROTTLE_TOL_S) -> bool:
-    """Whether a frame captured at ``tc`` is processed after the last processed
-    frame was captured at ``last_tc``: only when it is at least ``1 /
-    target_fps`` later, minus ``tol_s`` (design.md 4.1: 7 ms).  The capture
-    clock running backwards (A's clock stepped) resets the cadence.
+    """Whether a frame captured at ``tc`` is processed after the last due frame
+    was captured at ``last_tc``: only when it is at least ``1 / target_fps``
+    later, minus ``tol_s`` (design.md 4.1: 15 ms).  The capture clock running
+    backwards (A's clock stepped) resets the cadence.
 
     Measured 2026-12-22 (docs/board-notes.md 1.7): with the 2 ms the design
     first wrote and a source at exactly twice the target rate, the second
     frame lands 64.x ms after the last processed one (A's capture stamps run
     in a 32 / 32 / 36 ms beat) and is skipped, so the worker takes every third
     frame: 10 fps instead of 15.  7 ms takes every second frame (15.00 fps in
-    both rooms) and is the default since 2026-12-23; ``--throttle-tol`` still
-    overrides it (``tests/test_b_edge_bridge.py`` replays both numbers)."""
+    both rooms) and was the default from 2026-12-23 morning; with the jitter
+    of A's stamps on top (a replayed clip, sigma about 5 ms) 7 ms falls back to
+    13.6 fps and 15 ms, the default since that afternoon, keeps 14.8 or more
+    (``tests/test_b_edge_bridge.py`` replays all of these; ``--throttle-tol``
+    overrides the default)."""
     if last_tc is None or target_fps <= 0 or tc < last_tc:
         return True
     return (tc - last_tc) >= (1.0 / target_fps - tol_s)
@@ -284,17 +309,21 @@ def build_persons(boxes, kps19, scale, pad_x, pad_y, src_size, conf_min: float,
 
 class RoomStats:
     """What ``status`` says about a room over the last ``window_s``: frames
-    the worker processed, bytes that arrived, the p50 / p95 of each stage."""
+    the worker processed (and how many of them showed a person), bytes that
+    arrived, the p50 / p95 of each stage."""
 
     def __init__(self, window_s: float = STAT_WINDOW_S):
         self.window_s = window_s
         self._lock = threading.Lock()
         self._rx = deque()            # (t_mono, nbytes) of everything that arrived
-        self._frames = deque()        # (t_mono, b_ms) of the frames the worker processed
+        self._frames = deque()        # (t_mono, b_ms, with_person) of the frames the worker processed
         self._start_mono: Optional[float] = None
         self.dropped = 0              # frames taken from the slot but not processed: the BPU was down.
                                       # The slot counts its own overwrites (LatestSlot.dropped);
                                       # status adds the two (design.md 3.4 ``dropped``)
+        self.dropped_due = 0          # of those, the ones the throttle had let through (they all are: the
+                                      # worker only processes due frames).  status adds the slot's due
+                                      # overwrites (RoomWorker.dropped_due): design.md 3.4 ``dropped_due``
         self.bad_frames = 0           # frames from A that did not decode
         self.decode_errors = 0        # JPEGs cv2 could not decode
         self.errors = 0               # anything else that failed a frame
@@ -315,14 +344,16 @@ class RoomStats:
         with self._lock:
             self._rx.append((self._tick(), nbytes))
 
-    def note_frame(self, b_ms: dict) -> None:
+    def note_frame(self, b_ms: dict, with_person: bool = False) -> None:
+        """One processed frame; ``with_person``: the model found a person on it,
+        whatever became of the record (an empty one may have been throttled)."""
         with self._lock:
-            self._frames.append((self._tick(), dict(b_ms)))
+            self._frames.append((self._tick(), dict(b_ms), bool(with_person)))
 
     def snapshot(self, now: Optional[float] = None) -> dict:
-        """``{"fps", "rx_kb_per_s", "ms_p50", "ms_p95", "frames"}`` over the window
-        (design.md 3.4: counts divided by the window seconds, or by the time
-        since the room started when that is shorter)."""
+        """``{"fps", "rx_kb_per_s", "ms_p50", "ms_p95", "frames", "frames_with_person"}`` over
+        the window (design.md 3.4: counts divided by the window seconds, or by
+        the time since the room started when that is shorter)."""
         now = time.monotonic() if now is None else now
         with self._lock:
             while self._rx and now - self._rx[0][0] > self.window_s:
@@ -341,7 +372,8 @@ class RoomStats:
                 p95[k] = round(float(np.percentile(values, 95)), 1)
         return {"fps": (len(frames) / span) if span > 0 else 0.0,
                 "rx_kb_per_s": (sum(n for _, n in rx) / span / 1024.0) if span > 0 else 0.0,
-                "ms_p50": p50, "ms_p95": p95, "frames": len(frames)}
+                "ms_p50": p50, "ms_p95": p95, "frames": len(frames),
+                "frames_with_person": sum(1 for f in frames if f[2])}
 
 
 class CpuMeter:
@@ -628,24 +660,46 @@ class RoomWorker(threading.Thread):
         self.seq = 0                             # the last record sent (design.md 3.2)
         self.last_frame: Optional[tuple] = None  # (bgr, t_cap, stored at B's clock): capture
         self._empty = EmptyThrottle(state.empty_fps)
-        self._last_tc: Optional[float] = None
+        self._last_tc: Optional[float] = None       # capture time of the last frame processed: the throttle's base
+        self._counted_tc: Optional[float] = None    # statistics only: the last frame that was due (see _overdue)
+        self.dropped_due = 0                     # frames overwritten in the slot that were due: work lost to
+                                                 # a busy worker (design.md 3.4 ``dropped_due``)
         self._last_thumb_t: Optional[float] = None
+
+    def _overdue(self, t_src: float, cfg: P.BConfig) -> bool:
+        """Statistics only, for ``dropped_due``: whether a frame lost in the slot
+        was work, i.e. whether a worker that kept up would have processed it.
+        That worker applies the throttle of design.md 4.1 frame by frame since
+        the last frame this one really processed, so each frame is judged
+        against the last one that was due -- processed or lost while due -- and
+        the frames in between were never going to be processed.  ``_counted_tc``
+        is that cadence; it is set back to the processed frame whenever one is
+        processed.  Nothing here decides what is processed."""
+        if due(self._counted_tc, t_src, cfg.target_fps[self.room], self.state.throttle_tol):
+            self._counted_tc = t_src
+            return True
+        return False
 
     def run(self) -> None:
         self.stats.start()
         throttled = ThrottledLog()
         while not self.stop.is_set():
-            item = self.slot.take(timeout=0.2)
-            if item is None:
+            taken = self.slot.take(timeout=0.2)
+            if taken is None:
                 continue
+            item, overwritten = taken
             cfg = self.state.config()
+            for t_src in overwritten:              # lost while this worker was busy: the due ones count
+                if t_src is not None and self._overdue(t_src, cfg):
+                    self.dropped_due += 1
             if not due(self._last_tc, item.t_src, cfg.target_fps[self.room], self.state.throttle_tol):
                 continue                          # throttled by design: not counted
-            self._last_tc = item.t_src
+            self._last_tc = self._counted_tc = item.t_src
             try:
                 self._process(item, cfg)
             except bpu.BpuError as e:
                 self.stats.dropped += 1
+                self.stats.dropped_due += 1      # it was due: work lost to the BPU being down
                 throttled.log(logging.WARNING, "bpu", "%s: no bpu_server on core %d, frame dropped: %s", self.room, self.core, e)
             except FrameDecodeError as e:
                 self.stats.decode_errors += 1
@@ -714,7 +768,7 @@ class RoomWorker(threading.Thread):
             self.stats.sent += 1
             if cfg.thumbs:
                 self._thumb(bgr, rec, cfg)
-        self.stats.note_frame(b_ms)
+        self.stats.note_frame(b_ms, bool(persons))
 
     def _thumb(self, bgr: np.ndarray, rec: P.ObsRecord, cfg: P.BConfig) -> None:
         """``thumb`` for a sent record, at most ``thumb_fps`` a second (design.md 3.3)."""
@@ -915,20 +969,24 @@ class BridgeState:
         cfg = self.config()
         worker = self.workers.get(room)
         if worker is None:
-            snap = {"fps": 0.0, "rx_kb_per_s": 0.0, "ms_p50": dict(_NULL_STAGES), "ms_p95": dict(_NULL_STAGES)}
-            dropped = seq = 0
+            snap = {"fps": 0.0, "rx_kb_per_s": 0.0, "ms_p50": dict(_NULL_STAGES), "ms_p95": dict(_NULL_STAGES),
+                    "frames": 0, "frames_with_person": 0}
+            dropped = dropped_due = seq = 0
         else:
             snap = worker.stats.snapshot(now_mono)
             # design.md 3.4: the frames the worker was too busy to take (overwritten
             # in the slot) plus the ones it took but could not process (the BPU was down)
             dropped = worker.stats.dropped + worker.slot.dropped
+            # ... and of those the ones the throttle would have let through
+            dropped_due = worker.stats.dropped_due + worker.dropped_due
             seq = worker.seq
         age = None
         if room == ROOM1 and self.receiver is not None and self.receiver.last_rx_t is not None:
             age = max(0.0, now_wall - self.receiver.last_rx_t)
         return P.RoomStatus(room=room, producer=cfg.producer[room], fps=snap["fps"], dropped=dropped,
                             seq=seq, rx_kb_per_s=snap["rx_kb_per_s"], ms_p50=snap["ms_p50"],
-                            ms_p95=snap["ms_p95"], a_last_frame_age_s=age)
+                            ms_p95=snap["ms_p95"], a_last_frame_age_s=age, dropped_due=dropped_due,
+                            frames=snap["frames"], frames_with_person=snap["frames_with_person"])
 
     def status(self) -> P.StatusReply:
         now_mono, now_wall = time.monotonic(), time.time()
@@ -1280,14 +1338,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-room1", action="store_true", help="do not receive A's frames")
     ap.add_argument("--no-room2", action="store_true", help="do not open the camera")
     ap.add_argument("--target-fps", type=float, default=None, help="initial target_fps for both rooms")
-    ap.add_argument("--kps-conf-min", type=float, default=None)
+    ap.add_argument("--kps-conf-min", type=float, default=None, metavar="CONF",
+                    help="BPU keypoints scored not above CONF are sent as invisible (design.md 3.2; default "
+                         "%.2f, protocol.KPS_CONF_MIN_DEFAULT: chosen by the posture agreement, design.md 4.7)"
+                         % P.KPS_CONF_MIN_DEFAULT)
     ap.add_argument("--max-persons", type=int, default=None)
     ap.add_argument("--thumbs", action="store_true", help="send thumbnails from the start")
     ap.add_argument("--empty-fps", type=float, default=EMPTY_FPS)
     ap.add_argument("--throttle-tol", type=float, default=THROTTLE_TOL_S, metavar="SECONDS",
                     help="tolerance of the target_fps throttle on the capture time in seconds (design.md 4.1: "
-                         "0.007; 0.002, the value until 2026-12-23, took every third frame of a 30 fps source "
-                         "where 0.007 takes every second)")
+                         "%.3f; 0.002, the value until 2026-12-23, took every third frame of a 30 fps source, "
+                         "and 0.007, until that afternoon, every second one on a clean beat but 13.6 fps once "
+                         "A's stamps jitter)" % THROTTLE_TOL_S)
     ap.add_argument("--duration", type=float, default=0.0, help="stop after N seconds (0 = until a signal)")
     ap.add_argument("--log-level", default="INFO")
     return ap

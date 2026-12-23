@@ -239,11 +239,40 @@ def test_bad_timestamp_raises():
 
 # ---------------------------------------------------------------- hysteresis
 
-def test_starts_unknown_and_first_label_needs_the_hold():
+def test_starts_unknown_and_the_first_label_needs_only_first_s():
+    """The first label of a track is confirmed after posture.first_s (0.3 s) of it, not
+    after the full hold: every appearance used to begin with hold_s of "unknown", 0.95 s
+    per person on the desk_walk replay (2026-12-23).  A CHANGE of label still needs the hold."""
     cls = PostureClassifier()
+    res = feed(cls, lambda t: (sp.standing_front(), None), 0.0, 0.4)
+    assert all(r.label == UNKNOWN and r.raw == STANDING for r in res[:5])   # 0.27 s: not yet
+    assert res[5].label == STANDING and res[-1].label == STANDING          # 0.33 s in
+    assert all(r.label == STANDING for r in feed(cls, lambda t: (sp.lying_side(), None), 0.4, 0.9))
+    assert feed(cls, lambda t: (sp.lying_side(), None), 1.3, 0.3)[-1].label == LYING
+    # first_s off: the first label waits for the hold, as before
+    cls = PostureClassifier(PostureConfig(first_s=0.0))
     res = feed(cls, lambda t: (sp.standing_front(), None), 0.0, 0.9)
-    assert all(r.label == UNKNOWN and r.raw == STANDING for r in res)
+    assert all(r.label == UNKNOWN for r in res)
     assert feed(cls, lambda t: (sp.standing_front(), None), 0.9, 0.2)[-1].label == STANDING
+
+
+def test_the_interval_after_a_hold_counts_for_the_confirmed_label():
+    """``held`` (RoomState passes it at the first sighting after a missed detection): the
+    interval is the confirmed label's, and one frame of another label before the hold is
+    no sighting of it (filters.LabelHysteresis)."""
+    def after_hold(held):
+        cls = PostureClassifier()
+        feed(cls, lambda t: (sp.standing_front(), None), 0.0, 1.5)
+        assert feed(cls, lambda t: (sp.lying_side(), None), 1.5, 0.1)[-1].label == STANDING   # one lying frame
+        return cls.update(sp.lying_side(), sp.box_of(sp.lying_side()), 3.1, dt=1.5, held=held).label
+    assert after_hold(held=False) == LYING          # a sparse cadence: two sightings a second and a half apart
+    assert after_hold(held=True) == STANDING        # a hold: that interval was standing, as shown
+    cls = PostureClassifier()
+    feed(cls, lambda t: (sp.standing_front(), None), 0.0, 1.5)
+    feed(cls, lambda t: (sp.lying_side(), None), 1.5, 0.1)
+    cls.update(sp.lying_side(), sp.box_of(sp.lying_side()), 3.1, dt=1.5, held=True)
+    res = feed(cls, lambda t: (sp.lying_side(), None), 3.1, 2.0)
+    assert res[0].label == STANDING and res[-1].label == LYING   # a real lie-down is confirmed after its hold
 
 
 def test_hysteresis_holds_for_hold_s_by_time_not_frames():

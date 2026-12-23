@@ -63,7 +63,10 @@ def test_fall_after_standing():
     e = ev[0]
     assert e.room == "room1" and e.person_id == 1
     assert e.t == pytest.approx(t1 + 3.0, abs=0.35)       # posture hold (+1 record) + 2 s fall hold
-    assert e.t_start == pytest.approx(t1 + 1.0, abs=0.2)  # when the lying label began
+    # when the lying label began: one hold after the pose jumped.  Since room.kps_beta went
+    # from 0.05 to 0 (2026-12-23) the lighter keypoint smoothing follows a pose that jumps
+    # within one record one record later (4.2 s here, 4.1 before), hence the extra tenth.
+    assert e.t_start == pytest.approx(t1 + 1.0, abs=0.25)
     assert e.data["location"] == "floor" and 0.0 < e.confidence <= 1.0
 
 
@@ -191,7 +194,7 @@ def test_a_debounced_nobody_clears_the_cooldown_and_the_history():
     t1, ev = drive(room, det, 0.0, 3.0, lambda t: [rec(1, STAND)])
     _, ev2 = drive(room, det, t1, 4.0, lambda t: [rec(1, LYING)])
     assert types(ev + ev2) == [FALL]
-    t2, _ = drive(room, det, t1 + 4.0, 2.5, lambda t: [])               # gone for good
+    t2, _ = drive(room, det, t1 + 4.0, 5.5, lambda t: [])               # gone for good: over person.lost_s (5 s)
     assert room.snapshot().occupancy == EMPTY
     _, ev3 = drive(room, det, t2, 4.0, lambda t: [rec(1, LYING)])      # back, lying, no history
     assert ev3 == []
@@ -231,13 +234,53 @@ def test_prolonged_sit_counts_on_any_location():
 
 
 def test_short_break_does_not_interrupt_a_sit():
+    """A break under sit.break_s neither counts nor clears: the timer stops where it
+    was and goes on from there, so the alert comes once the person has SAT
+    sit.min_s in all (2026-12-23; it used to run on through the break)."""
     room, det = make(zones=[])
     drive(room, det, 0.0, 1790.0, lambda t: [rec(1, SIT)], fps=SLOW)
+    before = det.sit_progress("room1", 1).sit_s
     _, ev = drive(room, det, 1790.0, 10.0, lambda t: [rec(1, STAND)], fps=SLOW)    # 10 s < sit_break_s
     assert ev == []
-    _, ev2 = drive(room, det, 1800.0, 3.0, lambda t: [rec(1, SIT)], fps=SLOW)      # resumed: 1799 s + 1
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.break_s is not None
+    # at one record a second the standing label confirms at the second standing record, so the
+    # interval up to it was still sat time; from there on the timer does not move
+    assert prog.sit_s == pytest.approx(before + 1.0) and prog.break_s == pytest.approx(9.0)
+    _, ev2 = drive(room, det, 1800.0, 13.0, lambda t: [rec(1, SIT)], fps=SLOW)     # 1790 + 11 more sat
     assert types(ev2) == [PROLONGED_SIT]
     assert ev2[0].t_start == pytest.approx(1.0, abs=3.0)                         # the original sit
+    assert ev2[0].t == pytest.approx(1800.0 + 11.0, abs=1.5)                     # the 10 s up are not sat time
+    assert ev2[0].data["sit_s"] == pytest.approx(1800.0, abs=1.5)
+
+
+def test_the_sit_timer_does_not_move_while_the_person_is_up():
+    """Sit 30 s, stand: the timer stays where it was for the whole break (it used to run
+    on, 20 s of grace on top), and says so through sit_progress."""
+    room, det = make(zones=[], ecfg=EventConfig(sit_min_s=100.0))
+    drive(room, det, 0.0, 30.0, lambda t: [rec(1, SIT)])
+    sat = det.sit_progress("room1", 1).sit_s
+    assert sat == pytest.approx(30.0 - 0.3, abs=0.15)       # the first label confirmed after 0.3 s (posture.first_s)
+    t, _ = drive(room, det, 30.0, 2.0, lambda t: [rec(1, STAND)])       # the label flips about a second in
+    stopped = det.sit_progress("room1", 1)
+    assert stopped.active and stopped.break_s is not None and stopped.sit_s == pytest.approx(sat + 1.0, abs=0.2)
+    t, _ = drive(room, det, t, 13.0, lambda t: [rec(1, STAND)])
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.sit_s == pytest.approx(stopped.sit_s)   # not a tenth more in 13 s
+    assert prog.break_s == pytest.approx(stopped.break_s + 13.0, abs=0.05)
+    # the last sitting interval, into the first "standing" record, is sat time; nothing after it
+    assert room.persons[1].posture == "standing" and t == pytest.approx(45.0)
+
+
+def test_a_break_of_sit_break_s_ends_the_sit_and_the_timer_is_gone():
+    room, det = make(zones=[], ecfg=EventConfig(sit_min_s=100.0, sit_break_s=5.0))
+    drive(room, det, 0.0, 30.0, lambda t: [rec(1, SIT)])
+    drive(room, det, 30.0, 7.0, lambda t: [rec(1, STAND)])         # longer than sit_break_s
+    prog = det.sit_progress("room1", 1)
+    assert prog.active is False and prog.sit_s == 0.0 and prog.break_s is None
+    drive(room, det, 37.0, 3.0, lambda t: [rec(1, SIT)])           # a new sit from zero
+    prog = det.sit_progress("room1", 1)
+    assert prog.active and prog.serial == 2 and 0.0 < prog.sit_s < 3.0
 
 
 def test_long_break_starts_a_new_sit():
@@ -332,11 +375,11 @@ def test_unknown_for_longer_than_reset_s_clears_the_clock():
 def test_a_debounced_nobody_clears_the_clock():
     room, det = make()
     drive(room, det, 0.0, 1000.0, lambda t: [rec(1, STAND)], fps=SLOW)
-    drive(room, det, 1000.0, 2.0, lambda t: [], fps=SLOW)              # empty twice at 1/s
+    drive(room, det, 1000.0, 5.0, lambda t: [], fps=SLOW)              # empty five times at 1/s: person.lost_s
     assert room.snapshot().occupancy == EMPTY
-    _, ev = drive(room, det, 1002.0, 1790.0, lambda t: [rec(1, STAND)], fps=SLOW)
+    _, ev = drive(room, det, 1005.0, 1790.0, lambda t: [rec(1, STAND)], fps=SLOW)
     assert ev == []
-    _, ev2 = drive(room, det, 1002.0 + 1790.0, 12.0, lambda t: [rec(1, STAND)], fps=SLOW)
+    _, ev2 = drive(room, det, 1005.0 + 1790.0, 12.0, lambda t: [rec(1, STAND)], fps=SLOW)
     assert types(ev2) == [INACTIVITY]
 
 
@@ -376,13 +419,25 @@ def two_rooms(zones=()):
     return r1, r2, RoomChangeDetector()
 
 
+def seen_then_emptied(det, r1, n=5, t_seen=5.0, first=None):
+    """One person in r1, last seen at ``t_seen``, then ``n`` empty records at 1/s from
+    ``first`` on.  Returns the events of the empty records.  Five empties are
+    person.lost_s (5 s since 2026-12-23): only then is the room debounced empty."""
+    det.update(r1.update(t_seen, [rec(1, STAND)]))
+    ev = []
+    for t in (first if first is not None else range(int(t_seen) + 1, int(t_seen) + 1 + n)):
+        ev += det.update(r1.update(float(t), []))
+    return ev
+
+
 def test_room_change_after_a_debounced_leave():
     r1, r2, det = two_rooms()
     ev = []
     for t in range(0, 6):
         ev += det.update(r1.update(float(t), [rec(1, STAND)]))
     assert r1.snapshot().occupancy == PRESENT
-    for t in (6, 7):
+    snap = None
+    for t in (6, 7, 8, 9, 10):                                      # five empties at 1/s: person.lost_s (5 s)
         snap = r1.update(float(t), [])
         ev += det.update(snap)
     assert snap.occupancy == EMPTY and det.pending == ("room1", 5.0)
@@ -400,16 +455,13 @@ def test_room_change_when_the_other_room_saw_them_first():
     ev = det.update(r1.update(5.0, [rec(1, STAND)]))
     ev += det.update(r2.update(6.5, [rec(1, STAND)]))                 # room2 sees someone first
     assert ev == []
-    ev += det.update(r1.update(6.0, []))
-    ev += det.update(r1.update(7.0, []))                              # now room1 is debounced empty
+    ev += seen_then_emptied(det, r1)                                # room1 debounced empty: empties 6.0 ... 10.0
     assert types(ev) == [ROOM_CHANGE] and ev[0].t == 6.5 and ev[0].t_start == 5.0
 
 
 def test_no_room_change_if_too_late():
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    ev = det.update(r1.update(7.0, []))
+    ev = seen_then_emptied(det, r1)
     assert det.pending == ("room1", 5.0) and ev == []
     ev = det.update(r2.update(16.0, [rec(1, STAND)]))                 # 11 s after leaving
     assert ev == [] and det.pending is None
@@ -418,11 +470,11 @@ def test_no_room_change_if_too_late():
 def test_pending_leave_expires_without_an_arrival():
     """Two rooms without anybody for longer than room.transfer_s is 'left the area', no event."""
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    det.update(r1.update(7.0, []))
-    assert det.pending == ("room1", 5.0)
-    det.update(r2.update(9.0, []))                                    # room2 is known to be empty
+    seen_then_emptied(det, r1, n=4)                                  # held for 4 s: not "nobody" yet
+    assert det.pending is None
+    ev = det.update(r1.update(10.0, []))                             # the fifth empty: debounced
+    assert det.pending == ("room1", 5.0) and ev == []
+    det.update(r2.update(11.0, []))                                  # room2 is known to be empty
     assert det.pending == ("room1", 5.0)
     det.update(r2.update(16.0, []))
     assert det.pending is None
@@ -430,9 +482,7 @@ def test_pending_leave_expires_without_an_arrival():
 
 def test_no_room_change_when_a_room_is_unknown():
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    det.update(r1.update(7.0, []))
+    seen_then_emptied(det, r1)
     assert det.pending == ("room1", 5.0)
     ev = det.update(r1.snapshot(now=20.0))                            # room1 goes offline while pending
     assert ev == [] and det.pending is None
@@ -442,45 +492,49 @@ def test_no_room_change_when_a_room_is_unknown():
 
 def test_no_room_change_back_into_the_same_room():
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    det.update(r1.update(7.0, []))
-    ev = det.update(r1.update(9.0, [rec(1, STAND)]))                  # came back
-    assert ev == []
+    ev = seen_then_emptied(det, r1)
+    assert det.pending == ("room1", 5.0)
+    ev += det.update(r1.update(11.0, [rec(1, STAND)]))                 # came back
+    assert det.pending is None and ev == []
 
 
 def test_no_room_change_in_multi_person_mode():
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    det.update(r1.update(7.0, []))
+    seen_then_emptied(det, r1)
     ev = []
-    for t in (7.5, 8.0, 9.0, 10.0):
+    for t in (10.5, 11.0, 12.0, 13.0):
         ev += det.update(r2.update(t, [rec(1, STAND), rec(2, sp.shifted(STAND, dx=300.0))]))
     assert r2.snapshot().multi_person is True and ev == []
 
 
 def test_room_change_threshold_is_configurable():
-    r1, r2 = RoomState("room1", frame_h=H), RoomState("room2", frame_h=H)
+    r1, r2 = RoomState("room1", frame_h=H, cfg=RoomConfig(person_lost_s=1.0)), RoomState("room2", frame_h=H)
+    det = RoomChangeDetector(EventConfig(room_transfer_s=3.0))
+    # person_lost_s 1 s on purpose: a leave is debounced two records after the last sighting, inside
+    # the 3 s window.  With the default 5 s the debounced leave itself would be 5 s old, past it.
+    det.update(r1.update(5.0, [rec(1, STAND)]))
+    det.update(r1.update(6.0, []))
+    ev = det.update(r1.update(7.0, []))
+    assert det.pending == ("room1", 5.0) and ev == []
+    assert det.update(r2.update(9.0, [rec(1, STAND)])) == []           # 4 s after the leave: over 3 s
+    r1, r2 = RoomState("room1", frame_h=H, cfg=RoomConfig(person_lost_s=1.0)), RoomState("room2", frame_h=H)
     det = RoomChangeDetector(EventConfig(room_transfer_s=3.0))
     det.update(r1.update(5.0, [rec(1, STAND)]))
     det.update(r1.update(6.0, []))
     det.update(r1.update(7.0, []))
-    assert det.update(r2.update(9.0, [rec(1, STAND)])) == []           # 4 s > 3 s
+    assert types(det.update(r2.update(8.0, [rec(1, STAND)]))) == [ROOM_CHANGE]   # 3 s after: inside
 
 
 def test_back_in_the_room_cancels_the_pending_leave():
     """Reviewer: coming back did not cancel the pending leave, so a later sighting
     in another room reported a room change that never happened."""
     r1, r2, det = two_rooms()
-    ev = det.update(r1.update(5.0, [rec(1, STAND)]))
-    ev += det.update(r1.update(6.0, []))
-    ev += det.update(r1.update(7.0, []))
+    ev = seen_then_emptied(det, r1)
     assert det.pending == ("room1", 5.0) and ev == []
-    ev += det.update(r1.update(9.0, [rec(1, STAND)]))                  # back, same person
+    ev += det.update(r1.update(11.0, [rec(1, STAND)]))                 # back, same person
     assert det.pending is None and ev == []
-    ev += det.update(r1.update(10.0, [rec(1, STAND)]))
-    ev += det.update(r2.update(12.0, [rec(1, STAND)]))                 # somebody else, or a false sighting
+    ev += det.update(r1.update(12.0, [rec(1, STAND)]))
+    ev += det.update(r2.update(14.0, [rec(1, STAND)]))                 # somebody else, or a false sighting
     assert ev == [] and det.pending is None
 
 
@@ -488,12 +542,10 @@ def test_a_pending_leave_is_dropped_once_the_left_room_has_someone_again():
     """Belt and braces: even with the cancellation skipped, a left room that is
     no longer empty cannot be the `from` of a room change."""
     r1, r2, det = two_rooms()
-    det.update(r1.update(5.0, [rec(1, STAND)]))
-    det.update(r1.update(6.0, []))
-    det.update(r1.update(7.0, []))
+    seen_then_emptied(det, r1)
     assert det.pending == ("room1", 5.0)
     det._rooms["room1"]["occupancy"] = PRESENT                        # as if the cancel had not run
-    assert det.update(r2.update(8.0, [rec(1, STAND)])) == []
+    assert det.update(r2.update(10.5, [rec(1, STAND)])) == []
 
 
 # --------------------------------------------------- reviewer's fall scenarios
@@ -687,16 +739,20 @@ def test_sit_progress_is_the_alerts_own_clock():
     assert ev == []
     prog = det.sit_progress("room1", 1)
     assert prog.active and prog.break_s is None and prog.fired_t is None and prog.serial == 1
-    assert 1.0 <= prog.sit_s <= 2.1                                   # since the posture confirmed (hold 1 s)
+    assert 2.0 <= prog.sit_s <= 2.75                                  # since the posture confirmed (0.3 s in)
     before = prog.sit_s
 
     t2, _ = drive(room, det, t1, 1.3, lambda t: [rec(1, STAND)])     # up: a break, shorter than sit_break_s
     prog = det.sit_progress("room1", 1)
     assert prog.active and prog.serial == 1 and prog.break_s is not None
-    assert prog.break_s <= 0.3 + 1e-6 and prog.sit_s >= before + 1.2  # the clock ran on through it
-    t3, _ = drive(room, det, t2, 1.3, lambda t: [rec(1, SIT)])       # back: the same sit
+    assert prog.break_s <= 0.3 + 1e-6 and prog.sit_s > before        # the label lagged the stand-up by its hold ...
+    t2b, _ = drive(room, det, t2, 0.5, lambda t: [rec(1, STAND)])
+    stopped = det.sit_progress("room1", 1)
+    assert stopped.sit_s == pytest.approx(prog.sit_s)                # ... and the timer stopped there (2026-12-23;
+    assert stopped.break_s == pytest.approx(prog.break_s + 0.5, abs=0.05)   # it used to run on through the break)
+    t3, _ = drive(room, det, t2b, 1.3, lambda t: [rec(1, SIT)])      # back: the same sit
     prog = det.sit_progress("room1", 1)
-    assert prog.active and prog.serial == 1 and prog.sit_s > before + 2.4
+    assert prog.active and prog.serial == 1 and prog.sit_s > stopped.sit_s   # goes on from where it stopped
     assert prog.break_s is None                                       # once the sitting label is back
 
     t4, _ = drive(room, det, t3, 3.5, lambda t: [rec(1, STAND)])     # longer than sit_break_s
@@ -720,9 +776,9 @@ def test_sit_progress_freezes_while_paused_and_goes_with_the_person():
     assert frozen.active                                             # ... the keypoints by its hold, then pauses
     drive(room, det, 4.5, 1.0, blank)
     assert det.sit_progress("room1", 1) == frozen                    # nothing moved, nothing lost
-    drive(room, det, 5.5, 2.1, lambda t: [])                         # debounced nobody
-    assert det.sit_progress("room1", 1) is None
-    drive(room, det, 7.6, 3.0, lambda t: [rec(1, SIT)])
-    assert det.sit_progress("room1", 1).sit_s < 2.5                  # a new person: the clock starts over
+    drive(room, det, 5.5, 5.2, lambda t: [])                         # debounced nobody: over person.lost_s (5 s)
+    assert room.snapshot().occupancy == EMPTY and det.sit_progress("room1", 1) is None
+    drive(room, det, 10.8, 3.0, lambda t: [rec(1, SIT)])
+    assert det.sit_progress("room1", 1).sit_s < 3.0                  # a new person: the clock starts over
     det.reset("room1")
     assert det.sit_progress("room1", 1) is None

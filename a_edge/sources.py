@@ -38,10 +38,22 @@ class VideoFileSource(Source):
     Both exist because OpenCV reports 25 fps for a raw ``.mjpg`` that the
     camera wrote at 30 (design.md 7): replayed at the metadata rate the clip
     is stretched by 1.2 and every duration measured downstream with it.
+
+    ``t_capture`` of a frame: its *planned* time on this host's wall clock when
+    the replay is paced by ``stamps`` (``planned_ts``, the default since
+    2026-12-23): the wall time frame 0 went out plus ``(stamps[n] - stamps[0])``
+    -- the moment the camera captured that frame, as far as the ``.ts`` knows.
+    Until then, and with ``planned_ts=False``, it was the moment the frame was
+    handed out, which is that plus the replay's own lateness (on desk_walk
+    -10.9 to +14.1 ms, standard deviation 4.55 ms; research-传输.md).  B's
+    throttle (design.md 4.1) reads these stamps, and that jitter alone took
+    the replay from 15 to 13.6 fps; the end-to-end latency of a replay now
+    includes the lateness instead of hiding it.  A fixed-rate replay has no
+    plan and always stamps the hand-out.
     """
 
     def __init__(self, path: str | Path, realtime: bool = True, fps: float | None = None,
-                 stamps=None) -> None:
+                 stamps=None, planned_ts: bool = True) -> None:
         self.cap = cv2.VideoCapture(str(path))
         if not self.cap.isOpened():
             raise FileNotFoundError(f"cannot open video {path}")
@@ -49,6 +61,7 @@ class VideoFileSource(Source):
         self.fps_override = float(fps) if fps else None
         self._last_step = None
         self.stamps = [float(s) for s in stamps] if stamps is not None else None
+        self.planned_ts = bool(planned_ts)
         if self.stamps is not None:
             if len(self.stamps) < 2:
                 raise ValueError("stamps needs the capture time of at least two frames")
@@ -58,6 +71,7 @@ class VideoFileSource(Source):
             self._last_step = steps[-1]
         self.realtime = realtime
         self._t0 = None               # monotonic time at which frame 0 went out
+        self._t0_wall = None          # wall time frame 0 stands for (planned_ts): frame n's is t0_wall + due_in(n)
         self._next_t = 0.0             # fixed rate: the scheduled time of the next frame
         self._n = 0
 
@@ -81,6 +95,15 @@ class VideoFileSource(Source):
             return self.stamps[n] - self.stamps[0]
         return self.stamps[last] - self.stamps[0] + (n - last) * self._last_step
 
+    def planned_capture(self, n: int) -> float | None:
+        """The wall-clock time frame ``n`` stands for (``t_capture`` under
+        ``planned_ts``), or None when there is no plan: no ``stamps``, the
+        switch off, or frame 0 not out yet."""
+        if self.stamps is None or not self.planned_ts or self._t0_wall is None:
+            return None
+        rel = self.due_in(n)
+        return None if rel is None else self._t0_wall + rel
+
     def read(self):
         if self.realtime:
             now = time.monotonic()
@@ -88,6 +111,7 @@ class VideoFileSource(Source):
             if self._t0 is None:
                 # frame 0 goes out at once; a real camera would not wait either
                 self._t0 = now
+                self._t0_wall = time.time()
                 self._next_t = now + 1.0 / self.fps
             elif rel is not None:
                 due = self._t0 + rel
@@ -97,6 +121,7 @@ class VideoFileSource(Source):
                     # stalled behind schedule (GC, overload): a real camera would
                     # jump to "now", not fast-forward through the backlog --
                     # re-anchor so we never burst (S2)
+                    self._t0_wall += now - rel - self._t0      # the plan moves with the pacing
                     self._t0 = now - rel
             else:
                 if now < self._next_t:
@@ -107,8 +132,9 @@ class VideoFileSource(Source):
         ok, frame = self.cap.read()
         if not ok:
             return None
+        planned = self.planned_capture(self._n)
         self._n += 1
-        return frame, time.time()
+        return frame, time.time() if planned is None else planned
 
     def close(self) -> None:
         self.cap.release()

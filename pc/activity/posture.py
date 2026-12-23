@@ -161,6 +161,13 @@ class PostureConfig:
 
     hold_s: float = 1.0                  # a label needs this long in a 2 s window: rides out
                                          # 20-40 % flips, and the 2 s fall hold follows ~1 s later
+    first_s: float = 0.3                 # the FIRST label of a track needs only this long (design 5.2 says
+                                         # nothing about it; 0 or less: the full hold).  Measured 2026-12-23
+                                         # on the desk_walk replay (scripts/inject_gaps.py): unknown-posture
+                                         # time 4.54 -> 1.64 s with this rule alone, on top of the duplicate-
+                                         # box rule and the hold give-back (8.64 s before all three), the label
+                                         # runs unchanged; the frame-by-frame agreement with the draft
+                                         # annotation 0.959 -> 0.975
     min_torso_px: float = 20.0           # below this a 1 px jitter is 5 % of the torso and the
                                          # rules flip (synthetic probe: torso 15 px, sigma 2 px)
     lie_torso_deg: float = 50.0          # a torso within 40 deg of horizontal (reclined sitting
@@ -418,7 +425,7 @@ class PostureClassifier:
     def __init__(self, cfg: PostureConfig | None = None, max_dt_s: float | None = None) -> None:
         self.cfg = cfg or PostureConfig()
         self.max_dt_s = DEFAULT_MAX_DT_S if max_dt_s is None else float(max_dt_s)
-        self._hy = LabelHysteresis(self.cfg.hold_s, UNKNOWN)
+        self._hy = LabelHysteresis(self.cfg.hold_s, UNKNOWN, first_s=self.cfg.first_s)
         self._t_prev: float | None = None
         self.frame_h: float | None = None
         self.label = UNKNOWN
@@ -435,14 +442,17 @@ class PostureClassifier:
     def reconfigure(self, cfg: PostureConfig) -> None:
         """New thresholds for a person already tracked (a config key changed while
         running): the frame rule reads ``cfg`` from now on, and the hysteresis takes
-        ``cfg.hold_s`` at once -- the confirmed label stays, the next observations are
-        judged with the new hold (review 2026-12-23: the hold used to be read only
-        when the person first appeared)."""
+        ``cfg.hold_s`` (and ``first_s``) at once -- the confirmed label stays, the next
+        observations are judged with the new hold (review 2026-12-23: the hold used to
+        be read only when the person first appeared)."""
         self.cfg = cfg
         self._hy.hold_s = float(cfg.hold_s)
+        self._hy.first_s = float(cfg.first_s)
 
-    def update(self, kps, box, t: float, dt: float | None = None) -> PostureResult:
-        """Feed the frame observed at time `t`; returns the confirmed label."""
+    def update(self, kps, box, t: float, dt: float | None = None, held: bool = False) -> PostureResult:
+        """Feed the frame observed at time `t`; returns the confirmed label.
+        ``held`` True: this is the first sighting after a missed-detection hold
+        (RoomState passes it), so the interval belongs to the confirmed label."""
         t = float(t)
         if not np.isfinite(t):
             raise ValueError(f"t must be finite, got {t!r}")
@@ -454,7 +464,7 @@ class PostureClassifier:
 
         frame = classify_frame(kps, box, self.cfg, self.frame_h)
         self.raw, self.features = frame.label, frame.features
-        self.label = self._hy.update(frame.label, dt)
+        self.label = self._hy.update(frame.label, dt, held=held)
         if frame.label == self.label:
             self.confidence = frame.confidence
         return PostureResult(self.label, self.confidence, self.raw, self.features)

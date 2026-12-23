@@ -25,10 +25,29 @@ How things are counted:
 * **Keypoints**: the self-test's own rule (``selftest_bpu.gpu_compare``): over
   GPU persons matched to a BPU person by IoU >= 0.5, a GPU-visible point
   (c >= 0.5) is hit when the BPU point is within 0.1 x box height; a BPU point
-  below kps_conf_min (0.25) is a miss.
+  below kps_conf_min (``selftest_bpu.KPS_CONF_MIN``: B's default from the
+  protocol, 0.40 since 2026-12-23; 0.25 in the records made before) is a miss.
 * **Posture**: ``pc/activity/posture.py`` frame by frame (no hysteresis, as the
   self-test's gate does it) on the GPU keypoints and on the BPU keypoints of a
   matched pair; and each side against the annotation's posture.
+
+Next to those tables (``agreement`` in stats.json; the gates in gates.json are not
+touched) the same numbers with their context, over the frames the annotation says
+hold a person (docs/benchmarks.md section 13):
+
+* **Noise floor**: each side against itself with the picture mirrored -- its
+  detection answer, a PCK curve of its keypoints and its posture labels on the
+  original and on the flipped twin (mapped back into the original frame) -- with
+  Cohen's kappa of the labels.  An agreement between the two sides is only the
+  BPU's error where the reference agrees with itself.
+* **BPU against the GPU reference**: a PCK curve per joint group (shoulders, hips,
+  knees, ankles), the keypoint gate's rule split into recall (hits over the
+  GPU-visible points, an invisible BPU point a miss -- the gate's number) and
+  precision (hits over the points visible on both sides), the differences of the
+  angles the posture rules read (torso tilt, knee angle), kappa of the labels.
+
+``--kps-conf-min`` rebuilds the BPU keypoints at another confidence limit than B's
+default (0.25 for the records made before 2026-12-23).
 
 Runs on the PC.
 """
@@ -329,15 +348,339 @@ def cross_scale_table(set_a: dict, set_b: dict, name_a: str, name_b: str) -> dic
             **out}
 
 
-def load_set(set_dir: Path, results: Path | None = None) -> tuple[list[dict], list[dict], dict, dict, dict]:
-    """``(manifest, records, gpu_ref, bpu_persons_by_file, rebuilt_by_file)`` of a set."""
+# ---- beyond the gates' one number (docs/benchmarks.md section 13) --------------
+# Nothing here changes a gate (b_edge/selftest_bpu.py, gates.json): these tables go
+# next to them in stats.json.
+PCK_THRESHOLDS = (0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.30)      # in box heights
+JOINT_GROUPS = OrderedDict([("shoulders", (5, 6)), ("hips", (11, 12)), ("knees", (13, 14)), ("ankles", (15, 16)),
+                            ("shoulders_hips_knees", tuple(st.KPS_6)), ("all17", tuple(range(17)))])
+KNEE_OF = {13: (11, 15), 14: (12, 16)}          # knee -> (hip, ankle)
+KNEE_MOVED_DEG = 20.0                           # a knee angle that moved this much under a flip is looked at
+
+
+def vis_conf(side: str) -> float:
+    """The confidence a point needs to count as visible on a side: the GPU reference's
+    ``c >= GPU_VIS_CONF``; for the BPU ``c > 0`` (points at or below kps_conf_min are
+    already [-1, -1, 0] in ``recorded_results``)."""
+    return st.GPU_VIS_CONF if side == "gpu" else 1e-6
+
+
+def mirrored(entry: dict) -> dict:
+    """A flipped frame's entry with its persons mapped back into the original frame:
+    x -> w - 1 - x, the left/right twins exchanged, the box mirrored.  Both sides
+    number the points by the person's own left and right, so after this the point k
+    of the twin is the person's point k of the original."""
+    w = float(entry["w"])
+    out = []
+    for p in entry["persons"]:
+        k = np.asarray(p["kps17"], np.float64).copy()
+        vis = k[:, 2] > 0
+        k[:, 0] = np.where(vis, w - 1.0 - k[:, 0], k[:, 0])
+        sw = k.copy()
+        for a, b in st.LR_SWAP.items():
+            sw[a] = k[b]
+        out.append({"box": [w - p["box"][2], p["box"][1], w - p["box"][0], p["box"][3]],
+                    "score": p["score"], "kps17": sw})
+    return {"w": entry["w"], "h": entry["h"], "persons": out}
+
+
+def detected(entry: dict) -> bool:
+    """At least one person of the entry clears BOX_SCORE_MIN."""
+    return any(p["score"] >= st.BOX_SCORE_MIN for p in entry["persons"])
+
+
+def main_pair(a: dict, b: dict):
+    """The best-scoring person of ``a`` (score >= BOX_SCORE_MIN) and the person of ``b``
+    whose box overlaps it most, when that IoU is at least 0.5: ``(p, q, h)`` with h the
+    height of p's box; else None."""
+    pa = [p for p in a["persons"] if p["score"] >= st.BOX_SCORE_MIN]
+    if not pa or not b["persons"]:
+        return None
+    p = max(pa, key=lambda z: z["score"])
+    q = max(b["persons"], key=lambda z: st.iou(p["box"], z["box"]))
+    if st.iou(p["box"], q["box"]) < 0.5:
+        return None
+    return p, q, max(p["box"][3] - p["box"][1], 1.0)
+
+
+def norm_dists(p, q, h, vis_p, vis_q, invisible_is_miss=True) -> np.ndarray:
+    """Per joint the distance between p's point and q's in box heights: nan where p's
+    point is not visible; inf where p's is and q's is not (``invisible_is_miss``, the
+    keypoint gate's rule) or nan there too (a side against itself)."""
+    ka, kb = np.asarray(p["kps17"], np.float64), np.asarray(q["kps17"], np.float64)
+    pv, qv = ka[:, 2] >= vis_p, kb[:, 2] >= vis_q
+    d = np.full(17, np.nan)
+    both = pv & qv
+    d[both] = np.hypot(kb[both, 0] - ka[both, 0], kb[both, 1] - ka[both, 1]) / h
+    if invisible_is_miss:
+        d[pv & ~qv] = np.inf
+    return d
+
+
+class PckCurve:
+    """Per joint group the share of normalised distances within each threshold (PCK)."""
+
+    def __init__(self):
+        self.rows = []
+
+    def add(self, d):
+        self.rows.append(np.asarray(d, np.float64))
+
+    def at(self, idx, thr) -> tuple[float | None, int]:
+        """``(PCK %, points compared)`` of the joints ``idx`` at ``thr`` box heights."""
+        v = np.concatenate([r[list(idx)] for r in self.rows]) if self.rows else np.asarray([])
+        v = v[~np.isnan(v)]
+        return (round(100.0 * float((v <= thr).mean()), 1) if v.size else None), int(v.size)
+
+    def as_dict(self) -> OrderedDict:
+        out = OrderedDict()
+        for name, idx in JOINT_GROUPS.items():
+            _first, n = self.at(idx, PCK_THRESHOLDS[0])
+            out[name] = {"n": n, "pck_pct": {f"{thr:g}": self.at(idx, thr)[0] for thr in PCK_THRESHOLDS}}
+        return out
+
+
+def torso_tilt(k: np.ndarray, vis: float) -> float | None:
+    """The torso's tilt from the vertical in degrees (pc/activity/posture.py: 0
+    upright, 90 horizontal) from the visible shoulders and hips; None without one of
+    each."""
+    sh = [i for i in (5, 6) if k[i, 2] >= vis]
+    hp = [i for i in (11, 12) if k[i, 2] >= vis]
+    if not sh or not hp:
+        return None
+    v = k[hp, :2].mean(axis=0) - k[sh, :2].mean(axis=0)
+    return float(np.degrees(np.arctan2(abs(float(v[0])), max(float(v[1]), 1e-9))))
+
+
+def knee_angles(k: np.ndarray, vis: float) -> dict:
+    """The interior angle (degrees, as ``geometry.joint_angle`` gives the posture rules)
+    at each knee whose hip, knee and ankle are all visible: ``{knee: angle}``."""
+    out = {}
+    for knee, (hip, ankle) in KNEE_OF.items():
+        if k[hip, 2] >= vis and k[knee, 2] >= vis and k[ankle, 2] >= vis:
+            a, b = k[hip, :2] - k[knee, :2], k[ankle, :2] - k[knee, :2]
+            cosang = float(np.dot(a, b) / max(float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-9))
+            out[knee] = float(np.degrees(np.arccos(np.clip(cosang, -1.0, 1.0))))
+    return out
+
+
+class AngleDiff:
+    """|differences|, between two sets of keypoints, of the angles the posture rules read."""
+
+    def __init__(self):
+        self.tilt, self.knee = [], []
+
+    def add(self, ka: np.ndarray, kb: np.ndarray, vis_a: float, vis_b: float):
+        ta, tb = torso_tilt(ka, vis_a), torso_tilt(kb, vis_b)
+        if ta is not None and tb is not None:
+            self.tilt.append(abs(ta - tb))
+        aa, ab = knee_angles(ka, vis_a), knee_angles(kb, vis_b)
+        self.knee.extend(abs(aa[k] - ab[k]) for k in aa if k in ab)
+
+    @staticmethod
+    def _summary(values) -> dict:
+        if not values:
+            return {"n": 0}
+        v = np.asarray(values, np.float64)
+        return {"n": int(v.size), "p50": pct(v, 50), "p90": pct(v, 90),
+                "le10_pct": rate(int((v <= 10.0).sum()), int(v.size)),
+                "le20_pct": rate(int((v <= 20.0).sum()), int(v.size)),
+                "gt45_pct": rate(int((v > 45.0).sum()), int(v.size))}
+
+    def as_dict(self) -> dict:
+        return {"torso_tilt_deg": self._summary(self.tilt), "knee_angle_deg": self._summary(self.knee)}
+
+
+def kappa(table: Counter) -> float | None:
+    """Cohen's kappa of a ``{(label_a, label_b): n}`` table: the agreement beyond what
+    the two label marginals make likely (1 perfect, 0 chance).  None with no rows, or
+    when the marginals leave no room for chance agreement."""
+    n = sum(table.values())
+    if n == 0:
+        return None
+    labels = {a for a, _b in table} | {b for _a, b in table}
+    po = sum(v for (a, b), v in table.items() if a == b) / n
+    pe = sum(sum(v for (a, _b), v in table.items() if a == l) * sum(v for (_a, b), v in table.items() if b == l)
+             for l in labels) / (n * n)
+    return round((po - pe) / (1 - pe), 3) if pe < 1 else None
+
+
+def _label_order(x):
+    return (POSTURES.index(x), "") if x in POSTURES else (len(POSTURES), str(x))
+
+
+def label_agreement(table: Counter) -> dict:
+    """``{label_a: {label_b: n}}`` of a label table with its agreement and kappa."""
+    n = sum(table.values())
+    agree = sum(v for (a, b), v in table.items() if a == b)
+    rows = OrderedDict()
+    for a in sorted({a for a, _b in table}, key=_label_order):
+        rows[a] = OrderedDict((b, table[(a, b)]) for b in sorted({b for aa, b in table if aa == a}, key=_label_order))
+    return {"n": n, "agree": agree, "agree_pct": rate(agree, n), "kappa": kappa(table), "rows": rows}
+
+
+def detection_agreement(table: Counter) -> dict:
+    """Of ``{(seen on the original, seen on the flip): n}``: how often the answer held."""
+    n = sum(table.values())
+    same = table[(True, True)] + table[(False, False)]
+    return {"frames": n, "same_answer": same, "same_pct": rate(same, n),
+            "orig_only": table[(True, False)], "flip_only": table[(False, True)], "kappa": kappa(table)}
+
+
+def ratio(a, b):
+    return round(a / b, 3) if a is not None and b else None
+
+
+def agreement_tables(manifest: list[dict], gpu_ref: dict, rebuilt: dict, kps_conf_min: float | None = None) -> dict:
+    """The gates' numbers with their context, over the frames the annotation says hold
+    a person (``rebuilt``: by record key, the flipped twins included, rebuilt at
+    ``kps_conf_min`` -- default: the module's ``KPS_CONF_MIN``).
+
+    * **flip_self_consistency**, per side: detection, PCK, the angles and the posture
+      labels on the original against its flipped twin -- the side's own noise floor.
+      For the BPU also whether a knee angle that moved under the flip is the legs
+      having swapped, and whether the ankles stayed put.
+    * **bpu_vs_gpu**, the self-test's own pairing on the original frame: a PCK curve
+      per joint group; the keypoint gate's rule as recall (hits / GPU-visible points,
+      an invisible BPU point a miss) and precision (hits / points visible on both
+      sides); the angle differences; the posture labels with kappa.
+    """
+    flip_det = {"gpu": Counter(), "bpu": Counter()}
+    flip_pck = {"gpu": PckCurve(), "bpu": PckCurve()}
+    flip_ang = {"gpu": AngleDiff(), "bpu": AngleDiff()}
+    flip_post = {"gpu": Counter(), "bpu": Counter()}
+    bpu_flip = Counter()
+    vs_pck, vs_ang, vs_post = PckCurve(), AngleDiff(), Counter()
+    rule = OrderedDict((g, Counter()) for g in JOINT_GROUPS)
+    pairs = frames = 0
+    for e in manifest:
+        if e["posture"] == OUT_OF_VIEW:
+            continue
+        name = e["file"]
+        frames += 1
+        g0, b0 = gpu_ref.get(name), rebuilt.get(name)
+        for side, orig, flipped in (("gpu", g0, gpu_ref.get(name + st.FLIP_SUFFIX)),
+                                    ("bpu", b0, rebuilt.get(name + st.FLIP_SUFFIX))):
+            if orig is None or flipped is None:
+                continue
+            vis = vis_conf(side)
+            flip_det[side][(detected(orig), detected(flipped))] += 1
+            if orig["persons"] and flipped["persons"]:            # each side's first person, as the flip saw itself
+                p0, p1 = orig["persons"][0], flipped["persons"][0]
+                la = st.classify(np.asarray(p0["kps17"], np.float64), p0["box"], orig["h"])
+                lb = st.classify(np.asarray(p1["kps17"], np.float64), p1["box"], flipped["h"])
+                if la is not None and lb is not None:
+                    flip_post[side][(la, lb)] += 1
+            pr = main_pair(orig, mirrored(flipped))
+            if pr is None:
+                continue
+            p, q, h = pr
+            flip_pck[side].add(norm_dists(p, q, h, vis, vis, invisible_is_miss=False))
+            ka, kb = np.asarray(p["kps17"], np.float64), np.asarray(q["kps17"], np.float64)
+            flip_ang[side].add(ka, kb, vis, vis)
+            if side != "bpu":
+                continue
+            for k in (15, 16):                                   # the ankles: do they stay put under the flip?
+                if ka[k, 2] > 0 and kb[k, 2] > 0:
+                    bpu_flip["ankles"] += 1
+                    bpu_flip["ankles_hit"] += bool(np.hypot(kb[k, 0] - ka[k, 0], kb[k, 1] - ka[k, 1]) <= st.KPS_TOL * h)
+            a0, a1 = knee_angles(ka, vis), knee_angles(kb, vis)
+            for knee in a0:                                      # a knee angle that moved: the legs swapped?
+                if knee not in a1:
+                    continue
+                bpu_flip["knees"] += 1
+                if abs(a0[knee] - a1[knee]) > KNEE_MOVED_DEG:
+                    bpu_flip["knees_moved"] += 1
+                    other = a1.get(14 if knee == 13 else 13)
+                    bpu_flip["knees_moved_swapped"] += other is not None and abs(a0[knee] - other) <= KNEE_MOVED_DEG
+        if g0 is None or b0 is None:
+            continue
+        ref = [r for r in g0["persons"] if r["score"] >= st.BOX_SCORE_MIN]
+        for i, j in st.match_pairs(ref, [{"box": p["box"]} for p in b0["persons"]]):
+            r, p = ref[i], b0["persons"][j]
+            pairs += 1
+            h = max(r["box"][3] - r["box"][1], 1.0)
+            rk, bk = np.asarray(r["kps17"], np.float64), np.asarray(p["kps17"], np.float64)
+            vs_pck.add(norm_dists(r, p, h, st.GPU_VIS_CONF, vis_conf("bpu")))
+            vs_ang.add(rk, bk, st.GPU_VIS_CONF, vis_conf("bpu"))
+            for g, idx in JOINT_GROUPS.items():
+                for k in idx:
+                    if rk[k, 2] < st.GPU_VIS_CONF:
+                        continue
+                    rule[g]["gpu_visible"] += 1
+                    if bk[k, 2] <= 0:
+                        rule[g]["bpu_invisible"] += 1
+                        continue
+                    rule[g]["both_visible"] += 1
+                    rule[g]["hit"] += bool(np.hypot(bk[k, 0] - rk[k, 0], bk[k, 1] - rk[k, 1]) <= st.KPS_TOL * h)
+            la = st.classify(rk, r["box"], b0["h"])
+            lb = st.classify(bk, p["box"], b0["h"])
+            if la is not None and lb is not None:
+                vs_post[(la, lb)] += 1
+    vs = label_agreement(vs_post)
+    gf, bf = label_agreement(flip_post["gpu"]), label_agreement(flip_post["bpu"])
+    return {
+        "kps_conf_min": st.KPS_CONF_MIN if kps_conf_min is None else kps_conf_min,
+        "frames": frames,
+        "rule": "the frames the annotation says hold a person, original images; a flip maps the twin back into the "
+                "original frame with left and right exchanged; distances in box heights of the GPU person's box; the "
+                "keypoint gate's rule: a GPU-visible point (c >= 0.5) is hit within 0.1 box heights, an invisible "
+                "BPU point is a miss",
+        "flip_self_consistency": {
+            "detection": {s: detection_agreement(c) for s, c in flip_det.items()},
+            "keypoints_pck_pct": {s: c.as_dict() for s, c in flip_pck.items()},
+            "angles_deg": {s: c.as_dict() for s, c in flip_ang.items()},
+            "posture": {"gpu": gf, "bpu": bf},
+            "bpu_knee_under_flip": {
+                "knee_angles_compared": bpu_flip["knees"], "moved_over_20_deg": bpu_flip["knees_moved"],
+                "moved_pct": rate(bpu_flip["knees_moved"], bpu_flip["knees"]),
+                "explained_by_leg_swap": bpu_flip["knees_moved_swapped"],
+                "explained_pct": rate(bpu_flip["knees_moved_swapped"], bpu_flip["knees_moved"]),
+                "ankles_within_0p1h": f"{bpu_flip['ankles_hit']}/{bpu_flip['ankles']}",
+                "ankles_pct": rate(bpu_flip["ankles_hit"], bpu_flip["ankles"])},
+        },
+        "bpu_vs_gpu": {
+            "pairs": pairs,
+            "keypoints_pck_pct": vs_pck.as_dict(),
+            "gate_rule": {g: {"recall_pct": rate(c["hit"], c["gpu_visible"]),
+                              "precision_pct": rate(c["hit"], c["both_visible"]),
+                              "gpu_visible": c["gpu_visible"], "both_visible": c["both_visible"],
+                              "bpu_invisible": c["bpu_invisible"]} for g, c in rule.items()},
+            "angles_deg": vs_ang.as_dict(),
+            "posture": vs,
+        },
+        "posture_agreement_over_noise_floor": {
+            "over_gpu_flip": ratio(vs["agree_pct"], gf["agree_pct"]),
+            "over_bpu_flip": ratio(vs["agree_pct"], bf["agree_pct"])},
+    }
+
+
+def recorded_results(path: Path, kps_conf_min: float | None = None):
+    """``selftest_bpu.recorded_results`` with the BPU keypoints rebuilt at ``kps_conf_min``
+    (default: the module's ``KPS_CONF_MIN``, B's protocol default)."""
+    if kps_conf_min is None or kps_conf_min == st.KPS_CONF_MIN:
+        return st.recorded_results(path)
+    saved = st.KPS_CONF_MIN
+    st.KPS_CONF_MIN = float(kps_conf_min)      # noqa: SLF001 - recorded_results reads the module's limit
+    try:
+        return st.recorded_results(path)
+    finally:
+        st.KPS_CONF_MIN = saved                # noqa: SLF001
+
+
+def load_set(set_dir: Path, results: Path | None = None,
+             kps_conf_min: float | None = None) -> tuple[list[dict], list[dict], dict, dict, dict, dict]:
+    """``(manifest, records, gpu_ref, bpu_persons_by_file, rebuilt_by_file, rebuilt_by_key)`` of a
+    set; ``rebuilt_by_file`` is the original frames only, ``rebuilt_by_key`` includes the
+    flipped twins (key ``<file>#flip``)."""
     manifest = json.loads((set_dir / "manifest.json").read_text(encoding="utf-8"))
     results = results or (set_dir / "bpu_results.jsonl")
     records = load_jsonl(results)
     gpu_ref = {e["key"]: e for e in load_jsonl(set_dir / "gpu_ref.jsonl")}
     bpu_by_file = {r["file"]: r["persons"] for r in records if not r["key"].endswith(st.FLIP_SUFFIX)}
-    rebuilt = {r["file"]: res for r, res in st.recorded_results(results) if not r["key"].endswith(st.FLIP_SUFFIX)}
-    return manifest, records, gpu_ref, bpu_by_file, rebuilt
+    rebuilt_all = {r["key"]: res for r, res in recorded_results(results, kps_conf_min)}
+    rebuilt = {k: v for k, v in rebuilt_all.items() if not k.endswith(st.FLIP_SUFFIX)}
+    return manifest, records, gpu_ref, bpu_by_file, rebuilt, rebuilt_all
 
 
 def show(d: dict, indent=0):
@@ -354,14 +697,23 @@ def main(argv=None) -> int:
                     help="the same frames as a full frame and as a zone crop: is each model (GPU, BPU) consistent "
                          "with itself across the two pictures")
     ap.add_argument("--out", type=Path, default=None, help="JSON with all the numbers (default: <set>/stats.json)")
+    ap.add_argument("--kps-conf-min", type=float, default=None,
+                    help="rebuild the BPU keypoints at this confidence limit (default: B's, selftest_bpu.KPS_CONF_MIN; "
+                         "0.25 for the records made before 2026-12-23)")
+    ap.add_argument("--no-agreement", action="store_true",
+                    help="skip the agreement tables (noise floor, PCK curves, angles, kappa)")
     args = ap.parse_args(argv)
     if not args.set and not args.paired and not args.cross:
         ap.error("give --set <dir>, --paired <dir A> <dir B> or --cross <dir full> <dir zone>")
     written = []
     for set_dir in args.set:
-        manifest, records, gpu_ref, bpu_by_file, rebuilt = load_set(set_dir, args.results)
-        stats = {"set": set_dir.name, "detection": detection_tables(manifest, bpu_by_file, gpu_ref),
+        kcm = st.KPS_CONF_MIN if args.kps_conf_min is None else args.kps_conf_min
+        manifest, records, gpu_ref, bpu_by_file, rebuilt, rebuilt_all = load_set(set_dir, args.results, kcm)
+        stats = {"set": set_dir.name, "kps_conf_min": kcm,
+                 "detection": detection_tables(manifest, bpu_by_file, gpu_ref),
                  "gpu_reference": compare_set(manifest, records, gpu_ref, rebuilt), "timing_ms": timing_table(records)}
+        if not args.no_agreement:
+            stats["agreement"] = agreement_tables(manifest, gpu_ref, rebuilt_all, kcm)
         out = args.out or set_dir / "stats.json"
         out.write_text(json.dumps(stats, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         show(stats)
@@ -377,7 +729,7 @@ def main(argv=None) -> int:
         a, b = args.cross
 
         def side_view(set_dir):
-            manifest, _records, gpu_ref, _bpu, rebuilt = load_set(set_dir)
+            manifest, _records, gpu_ref, _bpu, rebuilt, _twins = load_set(set_dir)
             return {"manifest": {e["file"]: e for e in manifest},
                     "gpu": {name: e["persons"] for name, e in gpu_ref.items() if not name.endswith(st.FLIP_SUFFIX)},
                     "bpu": {name: res["persons"] for name, res in rebuilt.items()}}

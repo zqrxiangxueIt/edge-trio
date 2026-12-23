@@ -1,0 +1,11 @@
+data\e2e_replay\desk_walk_20261223_183628\obs.jsonl (room1), off_bp -2.0397 s
+latency: 2789 records, 2645 with a person, 51 without t_cap
+  A -> B transport (slack), ms       n  2590  p50    19.3  p95    33.1  p99    58.3  p99.9   126.7  max   167.1, over 60 ms: 23
+  B -> PC hop, ms                    n  2738  p50    16.9  p95    23.8  p99    38.9  p99.9   116.9  max   266.9, over 60 ms: 11
+  to the PC (t_rx - t_cap), ms       n  2738  p50    69.1  p95    88.2  p99   125.5  p99.9   205.8  max   328.4, over 60 ms: 2512
+  B's clock: t_proc - t_cap, ms      n  2738  p50    51.6  p95    67.6  p99   100.0  p99.9   164.4  max   199.8, over 60 ms: 357
+  b_ms p50 / p95 / p99 / max: dec 8.6 / 8.9 / 9.9 / 27.4, pipe 6.0 / 6.7 / 10.5 / 23.4, body 14.8 / 15.2 / 15.7 / 17.4, post 2.6 / 2.9 / 3.8 / 7.3, total 32.1 / 33.6 / 37.9 / 71.3
+  a_seq gaps, consecutive records with a person: {'1': 2612, '2': 26, '3': 3, '147': 1, '358': 1, '447': 1} (A sends every 2 frame(s)); all consecutive records: {'1': 2669, '2': 4, '5': 1, '9': 1, '15': 47, '16': 64, '17': 2}
+  visible keypoints per person, median: 14.0
+B's status over 59 replies (after the first 15 s, 0 errors): fps p5 / p50 / p95 14.7 / 15.0 / 15.0, rx_kb_per_s 303.4-680.1 (p50 671.7), dropped 8 (due 8), frames with a person 0.5917, CPU 0.8-35.7 %, BPU cores [{'min': 0.0, 'max': 0.33}, {'min': 0.0, 'max': 0.0}], restarts 0, A reachable True, off_ab [2.0488], kps_conf_min [0.4]
+written: data\e2e_replay\desk_walk_20261223_183628\latency_room1.json

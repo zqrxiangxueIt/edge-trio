@@ -34,8 +34,9 @@ X = load()
 T0 = 1_800_000.0          # PC wall clock of clip time 0
 OFF_BP = -1.0             # t_B - t_PC: B's clock is 1 s behind the PC's
 FPS = 30
-SCENARIO = [             # (t_start, t_end, what A's camera sees)
-    (0.0, 10.0, "sit"), (10.0, 15.0, None), (15.0, 80.0, "sit"), (80.0, 86.0, "stand")]
+# (t_start, t_end, what A's camera sees).  Out of view for 7 s: longer than person.lost_s (5 s
+# since 2026-12-23), so that absence is debounced "nobody" inside the row and not one long hold.
+SCENARIO = [(0.0, 10.0, "sit"), (10.0, 17.0, None), (17.0, 82.0, "sit"), (82.0, 88.0, "stand")]
 KPS = {"sit": so.SIT_DESK, "stand": so.WALK}
 LABEL = {"sit": "sitting", "stand": "standing"}
 
@@ -89,6 +90,25 @@ def build_run(root: Path) -> Path:
     return run
 
 
+def test_a_seq_counts_the_frames_sent_when_a_sends_every_other_frame():
+    """summary.json's ``a_sample_every`` (2 since 2026-12-23, pc/power.py): A numbers
+    the frames it sends, so record ``a_seq`` k is clip frame 2k - 1 (0-based 2(k - 1))
+    and its clip time is that frame's, not frame k's.  A run directory without the
+    key is one of before, where every frame was sent."""
+    stamps = [100.0 + i / FPS for i in range(40)]
+    assert (X.source_index(1, 2), X.source_index(2, 2), X.source_index(3, 2)) == (0, 2, 4)
+    assert (X.source_index(1, 1), X.source_index(3, 1)) == (0, 2)
+    assert X.source_index(None, 2) is None and X.source_index(0, 2) is None
+    assert X.clip_time(1, stamps, 2) == 0.0 and X.clip_time(2, stamps, 2) == pytest.approx(2 / FPS)
+    assert X.clip_time(2, stamps) == pytest.approx(1 / FPS)             # the default: every frame was sent
+    assert X.clip_time(41, stamps, 1) is None and X.clip_time(21, stamps, 2) is None   # past the clip's end
+    records = [(so.make_obs("room1", k, T0 + 2 * (k - 1) / FPS + OFF_BP, [so.SIT], a_seq=k), 0.0) for k in range(1, 9)]
+    tb = X.time_base(records, stamps, OFF_BP, 2)
+    assert tb["t0"] == pytest.approx(T0) and tb["records_placed"] == 8 and tb["pace_error_ms"]["max"] == 0.0
+    wrong = X.time_base(records, stamps, OFF_BP, 1)                     # read as if every frame had been sent
+    assert wrong["t0"] == pytest.approx(T0 + 3.5 / FPS) and wrong["pace_error_ms"]["max"] == pytest.approx(3500 / FPS, abs=0.1)
+
+
 def test_a_run_is_put_on_the_clip_axis_and_read_against_the_annotation(capsys):
     with tempfile.TemporaryDirectory() as d:
         run = build_run(Path(d))
@@ -102,27 +122,29 @@ def test_a_run_is_put_on_the_clip_axis_and_read_against_the_annotation(capsys):
     assert len(trace) == report["offline"]["records"] + 1               # the header and one line per room1 record
     runs = [(r["posture"], round(r["t_start"]), round(r["t_end"])) for r in report["db_posture_runs"]
             if r["posture"] != "unknown"]
-    assert runs[0] == ("sitting", 1, 12) and runs[1][0] == "sitting" and runs[1][1] == 16   # a second to confirm the
-    assert ("standing", 81, 86) in runs        # label, and the held person's segment closes where the recording ends
+    # the first label confirms after posture.first_s (0.3 s; it was the 1 s hold), and a person who
+    # is gone has their segment end at the last sighting (2026-12-23; the trailing hold used to stay)
+    assert runs[0] == ("sitting", 0, 10) and runs[1] == ("sitting", 17, 83)
+    assert ("standing", 83, 88) in runs
     assert report["offline"]["same_as_live_segments"] is True
     (ev,) = report["db_events"]
-    assert ev["type"] == "prolonged_sit" and round(ev["clip_start"]) == 16 and round(ev["clip_fired"]) == 76
+    assert ev["type"] == "prolonged_sit" and round(ev["clip_start"]) == 17 and round(ev["clip_fired"]) == 77
     assert ev["data"]["sit_s"] == pytest.approx(60.0, abs=0.2)
     rows = report["offline"]["per_annotation_row"]
     assert [r["annotation"] for r in rows] == ["sitting", "out_of_view", "sitting", "standing"]
     assert rows[0]["present_pct"] == 100.0 and rows[0]["alerts"] == 0
-    assert rows[0]["posture_pct"] == {"sitting": 90.0, "unknown": 10.0}     # the first second confirms the label
-    assert rows[0]["sit_s_max"] == pytest.approx(9.0, abs=1.5)         # the label needs a second to confirm
+    assert rows[0]["posture_pct"] == {"sitting": 96.7, "unknown": 3.3}     # 0.3 s of unknown, then the label
+    assert rows[0]["sit_s_max"] == pytest.approx(9.7, abs=0.2)         # sat since the label confirmed
     assert rows[1]["present_pct"] == 0.0 and rows[1]["hold_pct"] > 0 and rows[1]["empty_pct"] > 0
-    assert rows[1]["first_empty_t"] == pytest.approx(12.0)
-    assert rows[2]["alerts"] == 1 and rows[2]["sit_s_max"] == pytest.approx(64.0, abs=1.5)
+    assert rows[1]["first_empty_t"] == pytest.approx(15.0)             # five empty records at 1/s: person.lost_s
+    assert rows[2]["alerts"] == 1 and rows[2]["sit_s_max"] == pytest.approx(64.7, abs=0.3)
     assert rows[3]["posture_pct"]["standing"] > 80 and rows[3]["posture_pct"].get("unknown", 0) == 0
-    assert rows[3]["sit_s_max"] > 60                                   # a break under sit.break_s: the clock runs on
+    assert rows[3]["sit_s_max"] > 60                                   # a break under sit.break_s: the timer is kept (stopped)
     eps = report["offline"]["sit_episodes"]
     assert len(eps) == 2 and eps[0]["t_fired"] is None and eps[0]["ended_as"] == "empty/None"
-    assert round(eps[1]["t_sit_began"]) == 16 and eps[1]["t_fired"] == pytest.approx(76.0, abs=0.2)
+    assert round(eps[1]["t_sit_began"]) == 17 and eps[1]["t_fired"] == pytest.approx(77.0, abs=0.5)
     out = capsys.readouterr().out
-    assert "fired 76." in out and "same as live: True" in out
+    assert "fired 77." in out and "same as live: True" in out
 
 
 def test_pieces():

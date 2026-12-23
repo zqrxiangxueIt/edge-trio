@@ -24,11 +24,14 @@ Printed per room: B's processed frame rate (``status``), the record rate split i
 records with a person and records without, records lost by ``seq`` (and by ``a_seq``
 for room1), the latency ``t_proc - t_cap`` (B's own clock, p50 / p95) and ``t_rx -
 t_cap`` on the PC's clock (with the pipeline's measured ``off_bp``), the share of
-records that saw a person; then B's status.  Whether a person is in the picture is
-reported, not judged.  One line per board says what the link from the PC was like
-during the run (``ping`` 20 times each: loss, p50 / min / avg / max round trip) -- the
-boards are on Wi-Fi, and on 2026-12-22 a bad link to the X3 looked exactly like a
-bridge that could not reach A.
+records that saw a person; then B's status, per room the frames it processed, how
+many were dropped and how many of those were due (design.md 3.4, 2026-12-23: only
+the due ones are work a worker that kept up would have done), how many of the
+processed frames showed a person, and the input rate.  Whether a person is in the
+picture is reported, not judged.  One line per board says what the link from the PC
+was like during the run (``ping`` 20 times each: loss, p50 / min / avg / max round
+trip) -- the boards are on Wi-Fi, and on 2026-12-22 a bad link to the X3 looked
+exactly like a bridge that could not reach A.
 
 Exit status 0 iff (docs/design.md 0, "第二批"跑通"的验收", in the default configuration):
 
@@ -84,6 +87,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from common import config, protocol as P  # noqa: E402
+from b_edge.bridge_main import THROTTLE_TOL_S  # noqa: E402
 
 DEFAULT_DURATION_S = 20.0
 DEFAULT_MIN_FPS = 5.0            # design.md 0: frames per second B's worker must process in each room
@@ -168,7 +172,8 @@ def b_summary(st) -> dict:
     rooms = {}
     for room in P.ROOMS:
         r = st.rooms[room]
-        info = {"fps": round(r.fps, 2), "dropped": r.dropped, "seq": r.seq, "rx_kb_per_s": round(r.rx_kb_per_s, 1),
+        info = {"fps": round(r.fps, 2), "dropped": r.dropped, "dropped_due": r.dropped_due, "seq": r.seq,
+                "rx_kb_per_s": round(r.rx_kb_per_s, 1), "frames": r.frames, "frames_with_person": r.frames_with_person,
                 "ms_p50": {k: r.ms_p50.get(k) for k in STAGES}}
         if room == "room1":
             info["a_last_frame_age_s"] = r.a_last_frame_age_s
@@ -648,12 +653,22 @@ def fmt_report(report: dict) -> str:
     b = report.get("b")
     if b:
         r1, r2 = b["rooms"]["room1"], b["rooms"]["room2"]
+
+        def room_line(name, r):
+            due = "?" if r.get("dropped_due") is None else r["dropped_due"]       # None: a bridge without the field yet
+            counts = r.get("frames"), r.get("frames_with_person")
+            frames = (f"{counts[0]} in the window, {counts[1]} with a person" if None not in counts
+                      else "? in the window, ? with a person")
+            return (f"{name} {r['fps']} fps (frames the worker processed), dropped {r['dropped']} ({due} of them due), "
+                    f"{frames}, {r['rx_kb_per_s']} KB/s")
+
         lines.append(f"B status: session {b['session']} up {b['uptime_s']} s, A reachable {b['a_reachable']} "
                      f"(mode {b['a_mode']}, last frame {r1['a_last_frame_age_s']} s ago, off_ab {b['off_ab']} s "
                      f"measured {b['off_ab_age_s']} s ago); CPU {b['cpu_pct']}%, BPU cores {b['bpu_core_ratio']}, "
                      f"restarts {b['bpu_restarts']}")
-        lines.append(f"B rooms: room1 {r1['fps']} fps (frames the worker processed), dropped {r1['dropped']}, "
-                     f"{r1['rx_kb_per_s']} KB/s; room2 {r2['fps']} fps, dropped {r2['dropped']}, {r2['rx_kb_per_s']} KB/s")
+        lines.append("B rooms: " + room_line("room1", r1) + "; " + room_line("room2", r2)
+                     + "   (dropped: frames overwritten in the slot or lost to the BPU; due: the ones a worker that "
+                       "kept up would have processed, design.md 3.4)")
     elif report.get("b_error"):
         lines.append(f"B status: not available ({report['b_error']})")
     d = report.get("dashboard")
@@ -712,12 +727,13 @@ def parse_args(argv=None):
                     help="experiment: start B with --empty-fps N for this run (default: the design's 1.0); the "
                          "empty cadence is then not judged (not with --web)")
     ap.add_argument("--sample-every", type=int, default=None, metavar="N",
-                    help="start A with --sample-every N for this run (every Nth camera frame; the experiment of "
-                         "design.md 0: A at 15 fps instead of 30; not with --web)")
+                    help="start A with --sample-every N for this run (every Nth camera frame).  A's default since "
+                         "2026-12-23 is 2, 15 frames a second (pc/power.py); N = 1 is the camera's 30, the control "
+                         "for that change; not with --web")
     ap.add_argument("--throttle-tol", type=float, default=None, metavar="SECONDS",
-                    help="start B with --throttle-tol SECONDS for this run (design.md 4.1 tolerance, default 0.007; "
-                         "board-notes.md 1.7: 0.002, the value until 2026-12-23, took every third frame of a "
-                         "30 fps source; not with --web)")
+                    help="start B with --throttle-tol SECONDS for this run (design.md 4.1 tolerance, default "
+                         "%.3f; board-notes.md 1.7: 0.002, the value until 2026-12-23, took every third frame of a "
+                         "30 fps source; not with --web)" % THROTTLE_TOL_S)
     ap.add_argument("--records", default=None, help="B's records endpoint (default: config b_records)")
     ap.add_argument("--save", default=None, help="also write the records as a recording (scripts/record_obs.py format)")
     ap.add_argument("--db", default=None, help="history DB for the run (default: a temporary one)")

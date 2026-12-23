@@ -66,7 +66,7 @@ def read_json(path):
 def test_recorded_results_rebuilds_the_wire_keypoints():
     k = sp.standing_front()
     rec = result_record("a.jpg", k, "standing")
-    rec["persons"][0]["kps19"][15][2] = 0.25          # at the limit: not above KPS_CONF_MIN -> invisible
+    rec["persons"][0]["kps19"][15][2] = st.KPS_CONF_MIN    # at the limit: not above KPS_CONF_MIN -> invisible
     with tempfile.TemporaryDirectory() as d:
         path = write_jsonl(d, "out/bpu_results.jsonl", [rec, rec])
         with open(path, "a", encoding="utf-8") as f:
@@ -132,7 +132,7 @@ def test_offline_evaluation_writes_a_record_that_says_not_passed():
 def test_offline_record_counts_the_points_recorded_at_the_confidence_limit():
     k = sp.standing_front()
     rec, ref = result_record("a.jpg", k, "standing"), ref_entry("a.jpg", k, "standing")
-    rec["persons"][0]["kps19"][9][2] = 0.25               # GPU sees the left wrist (0.9); the record says 0.25
+    rec["persons"][0]["kps19"][9][2] = st.KPS_CONF_MIN       # GPU sees the left wrist (0.9); the record says: at the limit
     rec["persons"][0]["kps19"][15][2] = 0.2               # below the limit on both sides of the rounding
     with tempfile.TemporaryDirectory() as d:
         results = write_jsonl(d, "bpu_results.jsonl", [rec])
@@ -142,10 +142,37 @@ def test_offline_record_counts_the_points_recorded_at_the_confidence_limit():
         assert st.main(["--results", str(results), "--data", d]) == st.EXIT_FAIL
         rec_out = read_json(Path(d) / "gates_offline.json")     # default --out: next to the results
         assert not (Path(d) / "gates.json").exists()             # never the name of a board record
+    limit = f"{st.KPS_CONF_MIN_DEFAULT:g}"
     assert rec_out["recorded_at_conf_limit"].startswith("1 GPU-visible points are recorded with a score of "
-                                                         "exactly 0.25")
-    assert "(2 of 17)" in rec_out["gates"]["关键点对 GPU"]["detail"]     # the wrist at 0.25, the ankle at 0.2
+                                                         f"exactly {limit}")
+    assert rec_out["kps_conf_min"] == st.KPS_CONF_MIN_DEFAULT   # the record says which threshold it used
+    assert "(2 of 17)" in rec_out["gates"]["关键点对 GPU"]["detail"]     # the wrist at the limit, the ankle at 0.2
     assert "left_wrist 0/1" in rec_out["gates"]["关键点对 GPU"]["detail"]
+
+
+def test_the_confidence_limit_can_be_set_and_the_default_is_the_protocols():
+    """design.md 4.7: kps_conf_min is chosen by the posture agreement, and the same
+    recorded results are evaluated at several values.  ``--kps-conf-min`` is that
+    knob; the module's default is the protocol's, also outside of main()."""
+    k = sp.sitting_side()
+    rec, ref = result_record("a.jpg", k, "sitting"), ref_entry("a.jpg", k, "sitting")
+    rec["persons"][0]["kps19"][13][2] = 0.30           # a left knee the GPU sees (0.9) and 0.40 hides, 0.25 keeps
+    with tempfile.TemporaryDirectory() as d:
+        results = write_jsonl(d, "bpu_results.jsonl", [rec])
+        write_jsonl(d, "gpu_ref.jsonl", [ref])
+        gates = {}
+        for conf in (None, 0.25):
+            argv = ["--results", str(results), "--data", d, "--out", d] + ([] if conf is None else ["--kps-conf-min", str(conf)])
+            assert st.main(argv) == st.EXIT_FAIL       # 17 points compared: fewer than MIN_DECODE_POINTS
+            out = read_json(Path(d) / "gates_offline.json")
+            gates[conf] = out["gates"]["关键点对 GPU"]["detail"]
+            assert out["kps_conf_min"] == (st.KPS_CONF_MIN_DEFAULT if conf is None else 0.25)
+            assert st.KPS_CONF_MIN == st.KPS_CONF_MIN_DEFAULT    # put back after every run
+        assert "left_knee 0/1" in gates[None] and "left_knee 1/1" in gates[0.25]     # 0.30: hidden at 0.40, kept at 0.25
+        assert st.KPS_CONF_MIN_DEFAULT == 0.40 and "BPU points below 0.4 counted as misses" in gates[None]
+        with pytest.raises(SystemExit):
+            st.main(["--results", str(results), "--data", d, "--kps-conf-min", "1.2"])
+        assert st.KPS_CONF_MIN == st.KPS_CONF_MIN_DEFAULT
 
 
 def test_a_board_record_is_never_overwritten_by_an_offline_one():
@@ -368,14 +395,18 @@ def test_offline_evaluation_matches_the_board_record_of_the_25_stills():
     """2026-12-22 18:22 on the board.  Every figure that does not depend on the
     posture classifier or on the board must come out again from the recorded
     results; keypoint hits may differ by the points recorded at exactly the
-    confidence limit (the record says how many)."""
+    confidence limit (the record says how many).  The run was made with
+    kps_conf_min 0.25 (the default until 2026-12-23), so the record is evaluated
+    at that value, not at today's default."""
     board = read_json(STILLS / "gates.json")
     bg = board.get("gates", board)                 # records before the exit code was written: flat
     with tempfile.TemporaryDirectory() as d:
         assert st.main(["--results", str(STILLS / "bpu_results.jsonl"),
-                        "--data", str(ROOT / "b_edge" / "selftest_data"), "--out", d]) == st.EXIT_INCOMPLETE
+                        "--data", str(ROOT / "b_edge" / "selftest_data"), "--out", d,
+                        "--kps-conf-min", "0.25"]) == st.EXIT_INCOMPLETE
         off = read_json(Path(d) / "gates_offline.json")
     og = off["gates"]
+    assert off["kps_conf_min"] == 0.25
 
     def figure(detail, pattern):
         m = re.search(pattern, detail)
@@ -403,12 +434,12 @@ def test_offline_evaluation_matches_the_board_record_of_the_desk_stills():
     """2026-12-22 on the board, the 6 desk stills (data/room_scale).  No point
     sits at the confidence limit there, so the keypoint and detection figures
     are identical; 姿态一致 depends on pc/activity/posture.py and is only
-    checked for its status."""
+    checked for its status.  Evaluated at the run's kps_conf_min, 0.25."""
     bg = read_json(DESK / "gates.json")
     bg = bg.get("gates", bg)
     with tempfile.TemporaryDirectory() as d:
         assert st.main(["--results", str(DESK / "bpu_results.jsonl"), "--data", str(DESK_DATA),
-                        "--out", d]) == st.EXIT_INCOMPLETE
+                        "--out", d, "--kps-conf-min", "0.25"]) == st.EXIT_INCOMPLETE
         off = read_json(Path(d) / "gates_offline.json")
     og = off["gates"]
     assert off["recorded_at_conf_limit"] == "none"
@@ -557,7 +588,8 @@ def test_the_board_loop_runs_end_to_end_against_a_stand_in_model(monkeypatch):
         offline = read_json(Path(d) / "offline" / "gates_offline.json")
         results_sha = st.sha256_of(out / "bpu_results.jsonl")
     assert code == live["exit_code"] == st.EXIT_INCOMPLETE          # two gates lack their reference
-    assert list(live) == ["exit_code", "evaluated", "results_sha256", "gates"]
+    assert list(live) == ["exit_code", "kps_conf_min", "evaluated", "results_sha256", "gates"]
+    assert live["kps_conf_min"] == st.KPS_CONF_MIN_DEFAULT    # the record says which threshold it was evaluated with
     assert live["evaluated"].startswith("on the board: 15 frames")
     assert {k: v["status"] for k, v in live["gates"].items()} == {
         "解码自洽": "PASS", "解码对厂商": "NOT RUN", "19->17 顺序": "NOT RUN", "基本可用": "PASS",

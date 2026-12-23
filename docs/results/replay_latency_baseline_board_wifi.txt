@@ -1,0 +1,10 @@
+data\e2e_replay\desk_walk_20261223_083244_offline_20261223\obs.jsonl (room1), off_bp -1.6016 s
+latency: 2545 records, 2401 with a person, 51 without t_cap
+  A -> B transport (slack), ms       n  2283  p50    16.5  p95    34.5  p99    59.7  p99.9   137.0  max   178.3, over 60 ms: 22
+  B -> PC hop, ms                    n  2494  p50    19.9  p95    35.9  p99    56.8  p99.9   198.1  max   307.4, over 60 ms: 20
+  to the PC (t_rx - t_cap), ms       n  2494  p50    75.4  p95   103.8  p99   140.6  p99.9   267.6  max   381.6, over 60 ms: 2484
+  B's clock: t_proc - t_cap, ms      n  2494  p50    54.5  p95    75.4  p99   106.0  p99.9   179.5  max   219.0, over 60 ms: 534
+  b_ms p50 / p95 / p99 / max: dec 10.3 / 11.2 / 13.4 / 30.9, pipe 7.4 / 10.2 / 15.5 / 25.4, body 15.7 / 18.5 / 21.6 / 46.6, post 4.0 / 5.9 / 7.4 / 11.5, total 37.3 / 42.2 / 48.1 / 74.4
+  a_seq gaps, consecutive records with a person: {'2': 1887, '3': 481, '4': 20, '5': 5, '6': 2, '7': 1, '10': 1, '292': 1, '714': 1, '891': 1} (A sends every 1 frame(s)); all consecutive records: {'2': 1935, '3': 490, '4': 2, '5': 1, '7': 1, '8': 2, '26': 1, '27': 1, '30': 20, '31': 43, '32': 39, '33': 6, '34': 2, '36': 1}
+  visible keypoints per person, median: 16.0
+B's status: no status.jsonl beside the recording

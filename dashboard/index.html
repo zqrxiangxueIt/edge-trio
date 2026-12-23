@@ -352,7 +352,7 @@ function renderRoom(v, st) {
     const posture = p.posture === "sitting" ? "sit" : p.posture === "standing" ? "stand" : "";
     let note = "";
     if (judgesSit && p.sit_alert) note = "<div class='note alert'>已经触发久坐提醒</div>";
-    else if (judgesSit && p.sit_break_s != null) note = "<div class='note'>起身 " + fmtDur(p.sit_break_s) + "，不满 " + fmtDur(breakS) + " 不打断计时</div>";
+    else if (judgesSit && p.sit_break_s != null) note = "<div class='note'>起身 " + fmtDur(p.sit_break_s) + "，计时先停着；不满 " + fmtDur(breakS) + " 就坐回来，接着算</div>";
     else if (judgesSit && p.sit_s > 0) note = "<div class='note'>连续坐着 " + fmtDur(p.sit_s) + (minS ? "，满 " + fmtDur(minS) + " 提醒" : "") + "</div>";
     if (p.held) note += "<div class='note'>这 " + fmtDurCN(cfg.person_lost_s) + " 里没再看到人，按漏检保持，计时没有停</div>";
     html += "<div class='person'><div class='line'><span><span class='label'>人</span><span class='val num'>#" + p.id + "</span></span>" +
@@ -494,7 +494,7 @@ function renderSettings(st) {
   if (key !== lastCfgKey) {
     lastCfgKey = key;
     $("cfgAll").textContent = Object.keys(cfg).sort().map((k) => k + " = " + cfg[k]).join("\n");
-    setText($("breakNote"), "起身不满 sit.break_s（" + fmtDur(cfg["sit.break_s"]) + "）不打断计时，起身更久计时清零。演示时可以把阈值改成 60 秒。");
+    setText($("breakNote"), "提醒按实际坐满的秒数算：起身期间计时停住，不满 sit.break_s（" + fmtDur(cfg["sit.break_s"]) + "）就坐回来，接着算；起身更久计时清零。演示时可以把阈值改成 60 秒。");
   }
   if (document.activeElement !== $("sitMin")) $("sitMin").value = cfg["sit.min_s"] != null ? cfg["sit.min_s"] : 1800;
 }

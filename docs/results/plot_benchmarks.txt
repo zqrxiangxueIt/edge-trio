@@ -1,0 +1,6 @@
+written: docs/figures/evidence.json (335 KB)
+written: docs/figures/detection_posture.png
+written: docs/figures/keypoints_agreement.png
+written: docs/figures/latency_segments.png
+written: docs/figures/sit_timeline.png
+written: docs/figures/exp5_two_vs_three.png

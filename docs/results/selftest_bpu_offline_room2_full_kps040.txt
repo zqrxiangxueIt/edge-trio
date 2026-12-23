@@ -1,0 +1,16 @@
+selftest_bpu --results: 3600 recorded results in data\selftest_clips\room2_full\bpu_results.jsonl (offline, no BPU); references: GPU 3600 entries, vendor 0 entries
+
+== gates (design.md 4.7) ==
+  [NOT RUN] 解码自洽: not evaluated offline: it compares bpu_server's in-process decode with a Python decode of the raw tensors of a second inference on the same input; only a run on the board makes both
+  [NOT RUN] 解码对厂商: no vendor reference: run scripts/x3_probe/vendor_body_kps.py on the board and pass --vendor-ref
+  [NOT RUN] 19->17 顺序: not evaluated offline: 镜像配对 needs the model's output on the flipped frame, and the eye check is recorded against the overlays a run on the board renders
+  [NOT RUN] 基本可用: only 0 of the 430 GPU reference persons (score >= 0.5) are whole-body references (all 17 points c >= 0.5, matched to one of ours), need 20; indicator, not the gate: 94/1800 frames have a person with >= 12 of 17 points above 0.4, 2/1800 with all 17; visible-point counts [0, 1, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 17, 17]. Gate: 0/0 full-body reference persons with all 17 BPU points visible
+  [ FAIL  ] 关键点对 GPU: GPU-visible points (c >= 0.5) with the BPU point within 0.1 x box height, BPU points below 0.4 counted as misses (439 of 3027): shoulders/hips/knees 816/1315 = 62.1 % (need >= 85 %), all 17 2225/3027 = 73.5 % (need >= 75 %) over 3600 images; per point: nose 153/155, left_eye 127/137, right_eye 135/138, left_ear 93/98, right_ear 94/102, left_shoulder 208/224, right_shoulder 206/225, left_elbow 194/268, right_elbow 208/261, left_wrist 198/268, right_wrist 196/265, left_hip 192/292, right_hip 182/295, left_knee 14/141, right_knee 14/138, left_ankle 5/10, right_ankle 6/10
+  [NOT RUN] 检出对 GPU: GPU persons (score >= 0.5) with a BPU box of IoU >= 0.5: 310/430 = 72.1 % (need >= 90 %); no frame is tagged posture 'lying', so the >= 80 % on lying frames is unverified
+  [NOT RUN] 姿态一致: not enough samples in every class, need 10 of each: standing 13/24, sitting 178/239, lying 0/0; posture tags of the 3600 compared images: out_of_view 3234, standing 366
+  [elsewhere] 两房间同跑: the bridge's 30-minute two-room soak (bridge_main.py), not this script
+  [elsewhere] gpu 路线: the PC half of the fallback (pc/gpu_producer.py), not this script
+  [elsewhere] gpu_frame 路线: the PC half of the fallback (pc/gpu_producer.py), not this script
+record written: data\selftest_clips\_offline_20261223\room2_full_kps040\gates_offline.json
+selftest_bpu: FAIL (关键点对 GPU)
+exit code 1

@@ -295,6 +295,12 @@ def test_a_whole_run_passes_when_both_rooms_deliver(fake_b):
         assert st["records_empty"] == 0 and st["person_pair_rate"] == pytest.approx(15.0, abs=1.5) and st["empty_gap_max_s"] is None
     assert report["decode_errors"] == 0 and report["processing_errors"] == 0
     assert report["b"]["a_reachable"] is True and report["b"]["rooms"]["room1"]["a_last_frame_age_s"] == 0.03
+    # design.md 3.4 since 2026-12-23: the dropped frames split into due and the rest, the window's frames and
+    # how many showed a person (the golden status reply carries the design's example numbers)
+    assert {k: report["b"]["rooms"]["room1"][k] for k in ("dropped", "dropped_due", "frames", "frames_with_person")} \
+        == {"dropped": 3, "dropped_due": 1, "frames": 148, "frames_with_person": 120}
+    assert {k: report["b"]["rooms"]["room2"][k] for k in ("dropped", "dropped_due", "frames", "frames_with_person")} \
+        == {"dropped": 0, "dropped_due": 0, "frames": 150, "frames_with_person": 0}
     assert report["dashboard"]["session"] == "9f2c1a7e" and report["boards"] == {"pi": CLEAN, "x3": CLEAN}
     assert report["off"]["power"] == "off" and report["history"]["sessions"] == 1
     assert system.calls == ["on", "off", "boards"]
@@ -303,7 +309,30 @@ def test_a_whole_run_passes_when_both_rooms_deliver(fake_b):
     assert "args" not in text.splitlines()[0]                               # nothing extra was given to the boards
     assert "link PC -> x3 (192.0.2.3), 2/2 pings answered, loss 0%, p50 3.1 ms" in text
     assert "room1: B processed 14.8 frames/s; records" in text and "with a person" in text and "without 0 (" in text
+    assert ("B rooms: room1 14.8 fps (frames the worker processed), dropped 3 (1 of them due), 148 in the window, "
+            "120 with a person, 612.0 KB/s; room2 15.0 fps (frames the worker processed), dropped 0 (0 of them due), "
+            "150 in the window, 0 with a person, 598.0 KB/s") in text
     assert replayed["sent"] == 150                                        # the replay went on undisturbed after the window
+
+
+def test_b_rooms_print_a_question_mark_for_a_bridge_without_the_new_fields(fake_b):
+    """A bridge that does not send dropped_due / frames / frames_with_person yet (before
+    2026-12-23): the line says so instead of inventing a number."""
+    port = free_port()
+    endpoint = f"tcp://127.0.0.1:{port}"
+    th, _ = replay_in_thread([gs.Beat("room1", 0.0, 3.0, "sit"), gs.Beat("room2", 0.0, 3.0, "empty")], 3.0, endpoint)
+    try:
+        report, code = se.run_smoke(FakeSystem(), endpoint, 2.0, 5.0, b_control=fake_b.endpoint, link_hosts={})
+    finally:
+        th.join(10.0)
+    assert code == 0 and report["failures"] == [], report["failures"]
+    for room in ("room1", "room2"):
+        d = json.loads(json.dumps(report["b"]["rooms"][room]))
+        for k in ("dropped_due", "frames", "frames_with_person"):
+            d[k] = None
+        report["b"]["rooms"][room] = d
+    line = [ln for ln in se.fmt_report(report).splitlines() if ln.startswith("B rooms:")][0]
+    assert "dropped 3 (? of them due), ? in the window, ? with a person" in line
 
 
 def test_a_room_without_a_person_passes_on_the_processed_rate_and_the_empty_cadence(fake_b):
