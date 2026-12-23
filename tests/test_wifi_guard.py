@@ -84,7 +84,7 @@ def guard(tmp_path):
             self.configure()
 
         def configure(self, usb=True):
-            lines = [f'CON="home"', f'GOOD="{CELL_24}"', 'GW="192.168.0.1"']
+            lines = [f'CON="home"', f'GOOD="{CELL_24}"', 'GW="192.0.2.1"']       # 192.0.2.0/24 is the documentation range
             if usb:
                 lines += ['IF2="wlxusb"', 'CON2="usb-wifi"', f'GOOD2="{CELL_5}"', 'BAND2="a"']
             self.conf.write_text("\n".join(lines) + "\n", newline="\n")
@@ -320,7 +320,7 @@ def test_pin_attempts_resume_after_an_hour(guard):
 
 
 def test_missing_configuration_is_logged_once_and_never_reboots(guard):
-    guard.conf.write_text('GW="192.168.0.1"\n', newline="\n")
+    guard.conf.write_text('GW="192.0.2.1"\n', newline="\n")
     guard.run(3)
     assert not any("con up" in c or "con modify" in c for c in guard.calls()) and guard.reboots() == 0
     assert len(guard.log_lines()) == 1 and "nothing to guard" in guard.log_lines()[0]
