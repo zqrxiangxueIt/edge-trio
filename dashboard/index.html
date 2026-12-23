@@ -496,14 +496,21 @@ function renderSettings(st) {
     $("cfgAll").textContent = Object.keys(cfg).sort().map((k) => k + " = " + cfg[k]).join("\n");
     setText($("breakNote"), "提醒按实际坐满的秒数算：起身期间计时停住，不满 sit.break_s（" + fmtDur(cfg["sit.break_s"]) + "）就坐回来，接着算；起身更久计时清零。演示时可以把阈值改成 60 秒。");
   }
-  if (document.activeElement !== $("sitMin")) $("sitMin").value = cfg["sit.min_s"] != null ? cfg["sit.min_s"] : 1800;
+  // a value the user is still typing must not be overwritten by the status refresh: clicking
+  // "save" moves the focus off the input, and the next refresh (every ~0.1 s) used to put the
+  // old value back before the click handler read it
+  if (!sitMinDirty) $("sitMin").value = cfg["sit.min_s"] != null ? cfg["sit.min_s"] : 1800;
 }
+let sitMinDirty = false;          // the user typed a value that is not saved yet
+$("sitMin").addEventListener("input", () => { sitMinDirty = true; });
+$("sitMin").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("saveCfg").click(); } });
 $("saveCfg").onclick = async () => {
   const v = Number($("sitMin").value);
   if (!isFinite(v) || v < 0) { setCfgMsg($("cfgMsg"), "请填一个不小于 0 的秒数", "bad"); return; }
   $("saveCfg").disabled = true;
   try {
     const j = await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ "sit.min_s": v }) });
+    sitMinDirty = false;
     setCfgMsg($("cfgMsg"), "已保存：sit.min_s = " + j.config["sit.min_s"] + " 秒", "ok");
   } catch (e) { setCfgMsg($("cfgMsg"), e.message, "bad"); }
   finally { $("saveCfg").disabled = false; }
