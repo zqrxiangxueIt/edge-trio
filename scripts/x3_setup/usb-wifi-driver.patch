@@ -1,0 +1,25 @@
+diff --git a/core/rtw_debug.c b/core/rtw_debug.c
+index 6fb9627..d378c63 100755
+--- a/core/rtw_debug.c
++++ b/core/rtw_debug.c
+@@ -42,7 +42,6 @@ const char *rtw_log_level_str[] = {
+ void dump_drv_version(void *sel)
+ {
+ 	RTW_PRINT_SEL(sel, "%s %s\n", DRV_NAME, DRIVERVERSION);
+-	RTW_PRINT_SEL(sel, "build time: %s %s\n", __DATE__, __TIME__);
+ }
+ 
+ void dump_drv_cfg(void *sel)
+diff --git a/include/drv_conf.h b/include/drv_conf.h
+index 8076493..2305b83 100755
+--- a/include/drv_conf.h
++++ b/include/drv_conf.h
+@@ -344,7 +344,7 @@
+ #endif
+ 
+ #define CONFIG_IEEE80211_BAND_5GHZ 1
+-#define CONFIG_IEEE80211_BAND_6GHZ 1
++#define CONFIG_IEEE80211_BAND_6GHZ 0
+ 
+ #ifndef CONFIG_IEEE80211_BAND_6GHZ
+ #define CONFIG_IEEE80211_BAND_6GHZ 0

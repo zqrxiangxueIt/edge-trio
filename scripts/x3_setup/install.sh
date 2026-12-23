@@ -4,6 +4,7 @@
 #
 #   bash scripts/x3_setup/install.sh                      # everything
 #   bash scripts/x3_setup/install.sh --good-bssid xx:..   # name the preferred cell yourself
+#   bash scripts/x3_setup/install.sh --usb-wifi           # also make a USB Wi-Fi radio the main one
 #   bash scripts/x3_setup/install.sh --no-wifi-guard      # only the clock/Tailscale part
 #
 # What it installs on the board (all under x3_dir's owner, root):
@@ -16,10 +17,16 @@
 #       tailscaled starts after that service and waits for a plausible clock.
 #   two NTP servers reachable from China appended to /etc/ntp.conf (backup kept).
 #   wifi-guard.sh + wifi-guard.service/.timer + /etc/default/wifi-guard
-#       once a minute: if wlan0 is not on the preferred cell, or is losing packets,
-#       re-associate; unpin after 4 min without association; reboot after 7 min,
-#       at most twice in six hours.  The preferred cell defaults to the strongest
-#       2.4 GHz BSS of the board's current SSID; pass --good-bssid to choose.
+#       once a minute, for each radio: if it is not on its cell, or is losing packets,
+#       re-associate; unpin after 4 min without association; reboot after 7 min with
+#       no radio associated, at most twice in six hours.  The built-in radio's cell
+#       defaults to the strongest 2.4 GHz BSS of the board's current SSID; pass
+#       --good-bssid to choose.
+#   with --usb-wifi: a second Wi-Fi profile for the USB radio (same SSID and password
+#       as the built-in one, pinned to the strongest cell that radio sees, normally
+#       5 GHz) with route metric 50 against the built-in's 600, so the USB radio
+#       carries the traffic and the built-in takes over the moment it drops.  The
+#       driver itself is not installed here (see README.md, "USB 网卡").
 # Addresses, user and key come from config.local.json (x3_user, x3_host, x3_key, x3_dir).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -35,9 +42,11 @@ eval "$("$PY" -c "from common.config import shell_exports; print(shell_exports('
 
 GOOD_ARG=""
 WIFI_GUARD=yes
+USB_WIFI=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --good-bssid) GOOD_ARG=$2; shift 2 ;;
+        --usb-wifi) USB_WIFI=yes; shift ;;
         --no-wifi-guard) WIFI_GUARD=no; shift ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -69,22 +78,9 @@ systemctl is-enabled boot-time-sync.service"
 if [[ $WIFI_GUARD == yes ]]; then
     echo ">> installing the Wi-Fi guard"
     "${SCP[@]}" scripts/x3_setup/wifi-guard.sh scripts/x3_setup/wifi-guard.service scripts/x3_setup/wifi-guard.timer "$REMOTE:$TMP/"
-    "${SSH[@]}" "$REMOTE" "set -e; cd '$TMP'; for f in wifi-guard.sh wifi-guard.service wifi-guard.timer; do tr -d '\r' < \"\$f\" > \"\$f.lf\" && mv \"\$f.lf\" \"\$f\"; done
-install -m 755 wifi-guard.sh /usr/local/sbin/wifi-guard.sh
-install -m 644 wifi-guard.service /etc/systemd/system/wifi-guard.service
-install -m 644 wifi-guard.timer /etc/systemd/system/wifi-guard.timer
-systemctl daemon-reload
-CON=\$(nmcli -t -f NAME,TYPE,DEVICE con show --active | awk -F: '\$2==\"802-11-wireless\"{print \$1; exit}')
-GW=\$(ip route | awk '/^default/{print \$3; exit}')
-GOOD=\$(echo '$GOOD_ARG' | tr 'A-F' 'a-f')
-if [ -z \"\$GOOD\" ]; then
-    # strongest 2.4 GHz BSS (channel <= 14) of the SSID the board is on right now
-    GOOD=\$(nmcli -t -f SSID,BSSID,CHAN,SIGNAL dev wifi list | awk -F: -v s=\"\$CON\" 'toupper(\$1)==toupper(s) && \$3<=14 {print \$4, tolower(\$2)}' | sort -rn | head -n 1 | cut -d' ' -f2)
-fi
-[ -n \"\$CON\" ] && [ -n \"\$GOOD\" ] && [ -n \"\$GW\" ]
-printf '# written by scripts/x3_setup/install.sh: the connection to guard, its preferred cell, the gateway\nCON=\"%s\"\nGOOD=\"%s\"\nGW=\"%s\"\n' \"\$CON\" \"\$GOOD\" \"\$GW\" > /etc/default/wifi-guard
-systemctl enable --now wifi-guard.timer >/dev/null 2>&1
-cat /etc/default/wifi-guard"
+    # the rest runs on the board: wifi_guard_setup_on_board.sh, with its three settings in front of it
+    "${SSH[@]}" "$REMOTE" "bash -s" < <(printf 'TMP=%q\nGOOD_ARG=%q\nUSB_WIFI=%q\n' "$TMP" "$GOOD_ARG" "$USB_WIFI"
+                                       tr -d '\r' < scripts/x3_setup/wifi_guard_setup_on_board.sh)
 fi
 
 "${SSH[@]}" "$REMOTE" "rm -rf '$TMP'; echo '>> done'; systemctl is-enabled boot-time-sync.service tailscaled.service wifi-guard.timer 2>&1 | tr '\n' ' '; echo"

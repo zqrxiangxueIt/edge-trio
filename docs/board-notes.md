@@ -217,6 +217,59 @@ BPU 通路每帧各段的耗时（2026-12-22，`b_edge/selftest_bpu.py`，p50，
   - 板上的 `pc/activity/`（Python 3.10.12）随这次同步也更新了（`events.py` 多了 `sit.rooms`，`room.py`、`posture.py`、`motion.py` 的 `reconfigure`），`import pc.activity.events` 在板上通过。
   - `python -m pc.power on` 现在开机后留在前台守着（流水线在它自己的进程里），直到 Ctrl+C、SIGTERM 或 `--duration N` 秒，然后关机再退出；`status` 一律问两块板子（一个新进程自己没有流水线，只看本进程标志永远是 off）。
 
+### 1.9 X3 的 Wi-Fi 为什么会被路由器断开（2026-12-23，取证）
+
+- **当时的处理**：从 01:13 起把 X3 的 Wi-Fi 配置钉在 2.4 GHz 小区（`802-11-wireless.band bg`、`802-11-wireless.bssid` 设成该小区、`connection.autoconnect-retries 0`、省电关闭），并装了每分钟一次的看门狗 `scripts/x3_setup/wifi-guard.sh`（`scripts/x3_setup/README.md`）。看门狗每次运行往 `/var/log/wifi-link.log` 记一行（小区、信号、链路质量、收发速率、丢信标、驱动自己的省电计数），事件写 `/var/log/wifi-guard.log`。
+- **钉住之后仍然被断开**：01:13–08:16 共 41 次，全部是 `CTRL-EVENT-DISCONNECTED bssid=…:ea reason=1`（不带 `locally_generated=1`），01–07 点每小时 6–9 次，相邻两次多在 620–640 秒。08:15:06 之后停了 75 分钟，09:30:16 起恢复，到 12:48 又 21 次，间隔 607–655 秒（约 10.4 分钟一次）。
+- **每次断开的过程**（08:15:06 那次，wpa_supplicant 开着调试级别）：断开前 26 秒里 wpa_supplicant 和 NetworkManager 没有任何动作（没有扫描、漫游、密钥更新）。驱动上报的是 `NL80211_CMD_DISCONNECT`（`Drv Event 48`），这是全功能网卡驱动统一的上报方式，**单凭它分不清是 AP 发来了解除认证帧，还是网卡固件自己断的**；内核日志里驱动一个字都没有（这份驱动没有日志级别开关：`/proc/net/rtl8821cs/wlan0/` 下有 140 个调试项，`roam_flags`、`roam_param`、`skip_band`、`country_code`、`en_fwps`、`ps_info`、`monitor` 等，没有日志）。重新关联只要 0.2 秒（08:15:17.40 发起，17.60 连上），但 wpa_supplicant 把刚断开的小区排除 10 秒（日志 `Added BSSID … into ignore list, ignoring for 10 seconds`；因为同一个 SSID 的 5 GHz 小区它也见过，想下一步试那一个，而钉住之后去不了），所以**每次实际离线 10.7 秒**。有时重新关联会卡住（11:56:22 那次：4 秒后关联上了，但握手一直没完成），看门狗在第 15 秒重新激活配置后才连上。
+- **对照**：树莓派连的是 5 GHz 小区（`…:ec`，信道 44），它的 journal 里 12 月 13 日以来没有一次被 AP 断开（仅有的几次是 `reason=3 locally_generated=1`，是它自己重启 wpa_supplicant）。两台设备在路由器上的设置相同。
+- **插上 USB 网卡之后**：08:03:19–08:03:30 插入（Realtek `0bda:c832`，当时板上没有它的驱动，它不发射），X3 的板载网卡收到的 2.4 GHz 信号从 −44…−48 降到 −53…−57 dBm 并一直保持；链路质量 81–99，丢信标 0，重传 0。用户确认板子和路由器都没有挪动。
+- **断开和 X3 这边做了什么无关**：调试级别下看了 08:15:06、12:38:08、12:48:20 三次，断开前 100–240 秒里 wpa_supplicant 和 NetworkManager 对 wlan0 没有一行日志（没有扫描、漫游、密钥更新）；节奏约 10.4 分钟一次，信号 −44 和 −54 dBm 时一样。08:15–09:30 的 75 分钟空档原因不明。
+- **推断（没有证实）**：是路由器针对这台设备的周期性行为，最可能是频段引导——它要把双频设备赶到 5 GHz；树莓派本来就在 5 GHz 上，所以不被赶，而 X3 被钉在 2.4 GHz，赶走又回来。网卡固件自己的定时逻辑没有排除（这份驱动看不到它的日志）。**验证办法**：在路由器上关掉“双频合一 / Smart Connect / 频段引导”（或把两个频段拆成两个 SSID），看是否不再断开。空口抓包（另一块无线网卡在信道 11 上监听）能直接看到 AP 有没有发解除认证帧；树莓派在 5 GHz 上，不能用它来做这件事。
+- **信号下降 10 dB 的原因也还没有证实**：推断是 USB 网卡挨着板载天线（遮挡或失谐）。验证：拔掉网卡，看信号是否回到 −44。板载网卡现在是后备（见 1.10），影响不大。
+
+### 1.10 USB 无线网卡（2026-12-23，Realtek `0bda:c832`）
+
+- **网卡**：Realtek `0bda:c832`（“802.11ax WLAN Adapter”，RTL8852CU 一系），接在板子的 USB 2.0 集线器上，和摄像头（UVC）是同一个集线器（480 Mbps）。
+- **驱动**：内核 4.14.87 不带。用 lwfinger 维护的 [`rtw8852cu`](https://github.com/lwfinger/rtw8852cu)（2024-04-28 的 `d256c2ae`），在板上编（`make -j1 ARCH=arm64 KSRC=/lib/modules/4.14.87/build CONFIG_RTW_COUNTRY_CODE=CN modules`，最低优先级下约 20 分钟），只依赖内核自带的 cfg80211。要改两处才编得过，补丁在 `scripts/x3_setup/usb-wifi-driver.patch`（6 GHz 开关写死成开启、一条用了 `__DATE__` 的调试打印）。踩的坑：源码在 Windows 上检出后是 CRLF，拷到板上要先转回 LF，否则 `Makefile` 的变量带回车；驱动的 `make install` 在通用构建下没有定义安装路径，要手动 `install` 加 `depmod`；编译期间基线测量员在用板子，所以编译脚本在板上一出现 python 进程就把自己暂停（`SIGSTOP`），空下来再继续。
+- **加载与开机**：`insmod` 后接口名是 `wlx<MAC>`（udev 的可预测命名），NetworkManager 认作 Wi-Fi 设备。模块已装进 `/lib/modules/4.14.87/kernel/drivers/net/wireless/8852cu.ko` 并 `depmod -a 4.14.87`（2 秒；原来的索引文件备份在 `/root/edge_trio_data/wifi_driver/modules.bak/`），设备的标识能解析到它，开机由 udev 自动加载。驱动没有可调的日志级别，`dmesg` 里只有关联和断开时几条 `[WARNING][BB]`。
+- **这块板的 nmcli（1.36.6）的两个坑**：没有 `--wait`，也没有 `--passwd-file`；紧凑输出（`-t`）把 BSSID 里的冒号转义成 `\:`，按冒号切字段会全错位。安装脚本“自动挑小区”原来就是因此从没真正跑通过（上次是手工用 `--good-bssid` 传的），这次重写了。
+- **两块网卡各自听到的路由器**（同一时刻各自扫描，dBm）：
+
+| | 2.4 GHz 小区（信道 11） | 5 GHz 小区（信道 44） | 搜到的 AP 数 |
+|---|---|---|---|
+| 板载 RTL8821CS（插着 USB 网卡时） | −54 | −42 | 10 |
+| USB RTL8852CU | −35 | −35 | 56（2.4 GHz 52 个、5 GHz 4 个） |
+
+- **关联后的丢包和延迟**（两块网卡同时关联，ping 绑定到各自的接口，每处 30 发）：丢包全部为 0。
+
+| 从 X3 发出 | 到网关 平均 / 最大 | 到树莓派 平均 / 最大 |
+|---|---|---|
+| USB，5 GHz | 1.4 / 3.5 ms | 7.6 / 89 ms |
+| USB，2.4 GHz | 2.0 / 7.3 ms | 8.0 / 58 ms |
+| 板载，2.4 GHz（同时测的两次） | 4.3–7.6 / 47–64 ms | 5.2–5.4 / 15–18 ms |
+
+  到 PC 的 ping 两块网卡都是 100% 不通：PC 的防火墙不回 ping，不是链路问题。
+| 2026-12-23 | X3：为取证把 wpa_supplicant 的日志级别临时调到 DEBUG（`wpa_cli -i wlan0 log_level DEBUG`），13:17 重启后回到默认的 INFO |
+| 2026-12-23 | X3：装了 USB 无线网卡的驱动（Realtek `0bda:c832`，RTL8852CU）。lwfinger 的 `rtw8852cu`（`d256c2ae`）在板上编出 `8852cu.ko`，装进 `/lib/modules/4.14.87/kernel/drivers/net/wireless/` 并 `depmod -a`（原索引文件备份在 `/root/edge_trio_data/wifi_driver/modules.bak/`；源码在 `/root/edge_trio_data/wifi_driver/rtw8852cu`；两处改动的补丁在仓库 `scripts/x3_setup/usb-wifi-driver.patch`）。接口名是 `wlx…`，开机由 udev 自动加载（13:17 重启实测） |
+| 2026-12-23 | X3：`bash scripts/x3_setup/install.sh --usb-wifi` 重装了看门狗（两块网卡各自检查，全部掉线才重启，每个 nmcli 调用限时 30 秒），新建连接 `usb-wifi`（USB 网卡，钉在 5 GHz 小区，路由度量 50，开机自动连接），板载网卡原来的配置改成度量 600、关省电，作后备；`/etc/default/wifi-guard` 多了 `IF2`、`CON2`、`GOOD2`、`BAND2`。旧版脚本和配置备份在 `/root/edge_trio_data/wifi-guard.bak/`，测试用的临时连接已删。见 1.10 |
+- **吞吐**（PC 与 X3 之间走局域网，用 ssh 传 40 MB，各 3 轮，Mbit/s）：
+
+| X3 用的网卡 | PC → X3 | X3 → PC |
+|---|---|---|
+| USB，5 GHz | 61–78 | 39–41 |
+| USB，2.4 GHz | 56–67 | 34–38 |
+| 板载，2.4 GHz | 41–44 | 37–39 |
+
+  到 X3 的下行（也是树莓派视频流进 X3 的方向）快 1.5–1.8 倍。上行三者都卡在 38 左右，和网卡无关，原因没有查（推断是板上 ssh 的加密开销，或者路由器无线到有线方向的上限）。
+- **稳定性**：USB 网卡在 5 GHz 上保持关联 20 分钟（09:08–09:28），每秒一次 ping 共 1191 次，丢失 0，信号一直 −34 dBm。13:00 起它一直是主链路。
+- **配置**（`bash scripts/x3_setup/install.sh --usb-wifi`，说明在 `scripts/x3_setup/README.md`）：两个连接同时保持关联。`usb-wifi`（钉在 5 GHz 小区，开机自动连接，路由度量 50）跑流量；板载网卡原来的配置（`CON`，2.4 GHz，度量 600）做后备。内核自动用度量小的那条默认路由，所以 USB 网卡一掉线流量立刻改走板载，不靠脚本。看门狗改成对两块网卡各自检查（ping 绑定各自的接口），**所有**网卡都没关联满 7 分钟才重启；USB 网卡“关联着但不通”到第 15 分钟就把它的度量改成 700，让板载接管。每个 nmcli 调用限时 30 秒。`tests/test_wifi_guard.py` 用替身命令把脚本的各条分支跑了一遍（17 项）；写的过程中它抓到三个真 bug：降级逻辑挂在一个不在重连时刻表上的分钟数上、函数里的全局变量覆盖了主流程的配置名、以及“连续 5 分钟丢包”的计数被 2 分钟限流挡住。
+- **切换之后**：Tailscale 在两三分钟内自己把两个方向都挪到了新地址（路由器按新 MAC 另分配的一个）。仓库里所有流量都走 Tailscale 地址，`x3_host_lan` 没有任何代码使用，它仍是板载网卡的地址。X3 到 PC 的方向 Tailscale 用的是 PC 在另一个网段上的地址，经上一级路由转发，一直如此，不影响。
+- **演练**（13:02–13:07，真机）：
+  - 手动停掉 `usb-wifi`：默认路由同一秒改走板载，网关一直可达；看门狗 32 秒后重新激活它，约 1 分钟后流量回到 USB 网卡。
+  - 断开板载网卡：流量没有动；看门狗 47 秒后把它拉回来。
+  - 期间从 PC 每秒 ping 一次 X3 的 Tailscale 地址：280 发 280 收，最慢一次 1147 毫秒（路由切换的那一下）。
+
 ## 2. 树莓派 5（端侧 A，房间 1）
 
 | 项目 | 事实 | 来源 |
