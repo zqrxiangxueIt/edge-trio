@@ -14,6 +14,8 @@ bash scripts/x3_setup/install.sh --usb-wifi
 
 板子的地址、用户和密钥从 `config.local.json` 读（`x3_user`、`x3_host`、`x3_key`、`x3_dir`）。这里没有板子专属的值：路由器的连接名、优先小区和网关由安装脚本在板子上探测出来，写进板上的 `/etc/default/wifi-guard`。
 
+这块板子从 2026-12-24 起只用 USB 网卡，看门狗和板载网卡都没有启用（见下面“只用 USB 网卡”一节）；“装了什么”和“两块网卡怎么配合”说的是 `install.sh --usb-wifi` 装出来的完整配置。
+
 ## 为什么需要它（都是实测，见 `docs/board-notes.md` 第 1、4 节）
 
 - **X3 没有断电续航的时钟。** 每次上电系统时间都回到镜像日期（2025-06），tailscaled 的握手全部失败（证书尚未生效），要等 NTP 慢慢把时间校正才能连上；而镜像默认的 Ubuntu 时间服务器在国内基本不应答。
@@ -49,22 +51,35 @@ bash scripts/x3_setup/install.sh --usb-wifi
 
 临时改用板载网卡跑流量：先停看门狗（`systemctl stop wifi-guard.timer`，否则它会重建那条规则），再删规则（`iptables-legacy -D INPUT -i wlan0 -p udp --dport 41641 -j DROP`，IPv6 用 `ip6tables-legacy`），最后 `nmcli con modify usb-wifi ipv4.route-metric 700 ipv6.route-metric 700`。恢复：再运行一次 `install.sh --usb-wifi`。
 
-## 停用看门狗
+## 只用 USB 网卡（2026-12-24 起这块板子的现状）
 
-这块板子从 2026-12-24 起没有在看门狗（`systemctl disable --now wifi-guard.timer`）。停之前它带着两块网卡跑了 19 个小时，最后一夜（11.6 小时）的日志是这样的：板载网卡被路由器断开 72 次，其中 12 次要它去重新激活；“USB 网卡不健康”19 次，每一次都在板载网卡被断开之后 45 到 160 秒；USB 网卡自己一次也没有断开（`docs/board-notes.md` 1.10）。
+这块板子从 2026-12-24 起没有在看门狗，板载网卡也不再自动连接，只用 USB 网卡。
 
-停用之后还成立的：两个连接和路由度量都在 NetworkManager 里，USB 网卡一掉线，出站流量照样立刻改走板载网卡。
+起因是停看门狗之前核对的那一夜日志（11.6 小时）：板载网卡被路由器断开 72 次，其中 12 次要它去重新激活；“USB 网卡不健康”19 次，每一次都在板载网卡被断开之后 45 到 160 秒；USB 网卡自己一次也没有断开（`docs/board-notes.md` 1.10）。也就是说，两块网卡并用时剩下的毛病都来自板载网卡。只用 USB 网卡之后，没有被踢，没有误判，也不需要“发进板子的流量不走板载网卡”那条规则。
 
-停用之后没有了的：
+做法：
 
-- 那条“发进板子的流量不走板载网卡”的规则不跨重启保存，开机后没有人再建。2026-12-23 的那次重启之后，PC 和树莓派都又选了板载网卡的地址；板载网卡约每 10 分钟被断开一次，选了它的流量就跟着断。**所以只停用看门狗、别的都不改的板子，重启之后很可能回到这个样子。**
-- 板载网卡被断开、NetworkManager 没有自己把配置激活的时候，没有人再拉它（那一夜 72 次里有 12 次是这样）。
-- 所有网卡都没关联满七分钟时，没有人重启板子。
+```
+systemctl disable --now wifi-guard.timer
+nmcli connection modify <板载连接名> connection.autoconnect no
+nmcli connection down <板载连接名>
+```
 
-两种收尾的办法：
+再删掉看门狗留下的两条规则（`iptables-legacy -S INPUT` 里 `-i wlan0 … --dport 41641 -j DROP` 那两条，IPv4 和 IPv6 各一条，用 `-D` 删）。板载网卡的配置没有删，只是不自动连接。
 
-- **只用 USB 网卡**：`nmcli connection modify <板载连接名> connection.autoconnect no`，再 `nmcli connection down <板载连接名>`。板载网卡不再关联，也就不会被断开，上面那几条都不需要了。代价是没有备用网卡：USB 网卡出问题时板子离线，要手动把板载网卡连回来（`nmcli connection up <板载连接名>`）。
-- **把看门狗开回来**：`systemctl enable --now wifi-guard.timer`（重新运行 `install.sh` 也会装回来）。
+重启实测（2026-12-24 09:02）：开机第 15 秒 USB 网卡拿到地址，第 23 秒 Tailscale 上线并和 PC 建立直连；板载网卡保持断开。`usb-wifi` 是开机自动连接、重试不限次数，所以上电时路由器还没起来也不要紧，它会一直试到连上。
+
+### USB 网卡出问题时：用网线兜底
+
+没有备用网卡了，但板子有网口。这块板子网口上厂商原来的配置（`netplan-eth0`）是一个固定地址（192.168.127 网段的 .10，厂商镜像的默认值），是给电脑直连用的，插到路由器上拿不到局域网地址，电脑连不进去。所以另加了一个自动获取地址的配置 `eth0-dhcp`（自动连接，优先级高于厂商那个，重试不限次数；厂商那个保留着）。恢复步骤：
+
+1. 用网线把板子接到路由器上。不用重启，NetworkManager 会自己激活 `eth0-dhcp`；一两分钟内 Tailscale 也会经网线连上。
+2. 照原来的方式 ssh 进板子：Tailscale 地址不变；也可以从路由器的管理页面查到板子的局域网地址，用它连。
+3. 把板载网卡连回来：`nmcli connection up <板载连接名>`。想让它以后都自动连接：`nmcli connection modify <板载连接名> connection.autoconnect yes`。网线够用的话，不连回来也行。
+
+这一条只核对到了配置这一步（配置在、自动获取地址、会自动激活），没有真的插过网线测试；电脑不经路由器直连板子的情况也没有测过。
+
+要把两块网卡并用、带看门狗的原配置整个恢复：重新运行 `install.sh --usb-wifi`。
 
 ## USB 网卡的驱动（一次性的）
 
