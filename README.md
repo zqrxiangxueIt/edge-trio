@@ -68,7 +68,7 @@ flowchart LR
 
 6. **三个设备三个时钟，对时当回事。** 逐跳按 NTP 的做法测偏移（偏移 = 前一台设备的时钟减后一台的），没测到就写 `null`、不当作 0（树莓派和 PC 相差约 0.8 秒，design.md 第 6 节）。真机上量到的：树莓派减 X3 是 +0.008 到 +0.013 秒（`board-notes.md` 第 2 节，2026-12-22 三次启动各一个值），最近三次真机冒烟里 X3 减 PC 是 −2.047 到 −2.049 秒（第 12.2 节）。回放里量到的偏移（A 的位置是 PC）：PC 对 X3 是 +1.6122 秒（`benchmarks.md` 第 7 节），X3 对 PC 是 −1.6057 秒（第 14 节）。回放按内核记下的采集时刻逐帧定节奏，2494 条记录放回录像时间轴的误差中位数（p50）3.7 毫秒（第 7 节）。基线里悬着的“13.6 对 15.0 帧/秒”也查清了：是回放源把交件时刻当采集时刻，撞上了节流规则，不是链路，也不是 X3 忙不过来（第 12.1 节）。
 
-7. **链路问题是当成可取证的问题来做的。** X3 的板载 Wi-Fi 约每 10.4 分钟被断开一次、每次离线 10.7 秒；取证（wpa_supplicant 日志、以树莓派作对照）和推断分开写在 `board-notes.md` 1.9：断开前 wpa_supplicant 和 NetworkManager 没有任何动作，网卡固件自己断的可能没有排除，最可能是路由器的频段引导，原因没有证实。之后换用 USB 无线网卡（钉在 5 GHz）：到网关平均 1.4 毫秒、最大 3.5 毫秒、丢包 0；板载网卡仍会被断开，但发进板子的流量已由看门狗引到 USB 网卡上，跨过板载网卡的一次断开，PC 780 次、树莓派 390 次 ping 都是 0 丢失（1.10 节）。换网卡之后的时延：真机 20 秒冒烟，B 的两个房间分别 15.0 和 15.1 帧/秒，room1 从采集时刻到 B 处理完（`t_proc − t_cap`）的中位数（p50）是 52.6–52.9 毫秒，从采集时刻到 PC 收到（`t_rx − t_cap`）是 76.5–77.6 毫秒，退出码 0（`benchmarks.md` 12.2 节）；300 秒回放里 B→PC 一跳时延的第 99 百分位（p99）从 56.8 毫秒降到 35.9–38.9 毫秒（12.1 节）。图 `docs/figures/latency_segments.png`。协议里“没信号”和“没人”是两回事（design.md 3.2）。
+7. **链路问题是当成可取证的问题来做的。** X3 的板载 Wi-Fi 约每 10.4 分钟被断开一次、每次离线 10.7 秒；取证（wpa_supplicant 日志、以树莓派作对照）和推断分开写在 `board-notes.md` 1.9：断开前 wpa_supplicant 和 NetworkManager 没有任何动作，网卡固件自己断的可能没有排除，最可能是路由器的频段引导，原因没有证实。之后换用 USB 无线网卡（钉在 5 GHz）：到网关平均 1.4 毫秒、最大 3.5 毫秒、丢包 0；板载网卡仍会被断开，但发进板子的流量已由看门狗引到 USB 网卡上，跨过板载网卡的一次断开，PC 780 次、树莓派 390 次 ping 都是 0 丢失（1.10 节；看门狗 2026-12-24 起停用，见 `scripts/x3_setup/README.md`）。换网卡之后的时延：真机 20 秒冒烟，B 的两个房间分别 15.0 和 15.1 帧/秒，room1 从采集时刻到 B 处理完（`t_proc − t_cap`）的中位数（p50）是 52.6–52.9 毫秒，从采集时刻到 PC 收到（`t_rx − t_cap`）是 76.5–77.6 毫秒，退出码 0（`benchmarks.md` 12.2 节）；300 秒回放里 B→PC 一跳时延的第 99 百分位（p99）从 56.8 毫秒降到 35.9–38.9 毫秒（12.1 节）。图 `docs/figures/latency_segments.png`。协议里“没信号”和“没人”是两回事（design.md 3.2）。
 
 8. **画面不出板子，有数。** B→PC 带人的记录一条 659 字节、整段 5.33 KB/s；A→B 是 1340 KB/s（每秒 30 帧）或 660–680 KB/s（每秒 15 帧）。到 PC 的不到 A→B 的百分之一（design.md 第 1 节，`benchmarks.md` 第 7、12.1、15 节）。
 
@@ -186,7 +186,7 @@ bash scripts/deploy_pi.sh && bash scripts/deploy_x3.sh
 
 用完要关机：点网页上的“关机”按钮，或双击 `scripts\stop_system.bat`。两者都会停掉两块板子上的进程并释放相机。只关掉浏览器页面不会停板子，所以离开前要用上面两种办法之一。
 
-不点开机时，三台设备上都没有本项目的进程在跑：PC 上没有开机自启，只能手动运行上面的命令或双击 `scripts\start_system.bat`；X3 上常驻的只有 Tailscale 和本项目的 Wi-Fi 看门狗（`scripts/x3_setup/`，每分钟一轮，一轮约 4 秒、CPU 合计约 0.15 秒）。
+不点开机时，三台设备上都没有本项目的进程在跑：PC 上没有开机自启，只能手动运行上面的命令或双击 `scripts\start_system.bat`；X3 上常驻的只有 Tailscale。仓库里的 Wi-Fi 看门狗（`scripts/x3_setup/`，每分钟一轮，一轮约 4 秒、CPU 合计约 0.15 秒）是可选的，2026-12-24 起这块板子上没有开，见 `scripts/x3_setup/README.md`。
 
 不占板子能做的：`scripts/replay_timeline.py`、`scripts/inject_gaps.py` 把录下的回放记录过一遍流水线；`scripts/selftest_clip_stats.py` 从录下的自检结果算检出、关键点、姿态和它们的噪声底；`scripts/exp5_two_vs_three.py` 是实验 5；`scripts/plot_benchmarks.py` 画 `docs/figures/` 的图。要占板子的：`scripts/replay_e2e.py`（整条链路回放）、`scripts/smoke_e2e.py`（真机冒烟）、`bash scripts/deploy_x3.sh --selftest`（自检）。
 

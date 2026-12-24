@@ -49,6 +49,23 @@ bash scripts/x3_setup/install.sh --usb-wifi
 
 临时改用板载网卡跑流量：先停看门狗（`systemctl stop wifi-guard.timer`，否则它会重建那条规则），再删规则（`iptables-legacy -D INPUT -i wlan0 -p udp --dport 41641 -j DROP`，IPv6 用 `ip6tables-legacy`），最后 `nmcli con modify usb-wifi ipv4.route-metric 700 ipv6.route-metric 700`。恢复：再运行一次 `install.sh --usb-wifi`。
 
+## 停用看门狗
+
+这块板子从 2026-12-24 起没有在看门狗（`systemctl disable --now wifi-guard.timer`）。停之前它带着两块网卡跑了 19 个小时，最后一夜（11.6 小时）的日志是这样的：板载网卡被路由器断开 72 次，其中 12 次要它去重新激活；“USB 网卡不健康”19 次，每一次都在板载网卡被断开之后 45 到 160 秒；USB 网卡自己一次也没有断开（`docs/board-notes.md` 1.10）。
+
+停用之后还成立的：两个连接和路由度量都在 NetworkManager 里，USB 网卡一掉线，出站流量照样立刻改走板载网卡。
+
+停用之后没有了的：
+
+- 那条“发进板子的流量不走板载网卡”的规则不跨重启保存，开机后没有人再建。2026-12-23 的那次重启之后，PC 和树莓派都又选了板载网卡的地址；板载网卡约每 10 分钟被断开一次，选了它的流量就跟着断。**所以只停用看门狗、别的都不改的板子，重启之后很可能回到这个样子。**
+- 板载网卡被断开、NetworkManager 没有自己把配置激活的时候，没有人再拉它（那一夜 72 次里有 12 次是这样）。
+- 所有网卡都没关联满七分钟时，没有人重启板子。
+
+两种收尾的办法：
+
+- **只用 USB 网卡**：`nmcli connection modify <板载连接名> connection.autoconnect no`，再 `nmcli connection down <板载连接名>`。板载网卡不再关联，也就不会被断开，上面那几条都不需要了。代价是没有备用网卡：USB 网卡出问题时板子离线，要手动把板载网卡连回来（`nmcli connection up <板载连接名>`）。
+- **把看门狗开回来**：`systemctl enable --now wifi-guard.timer`（重新运行 `install.sh` 也会装回来）。
+
 ## USB 网卡的驱动（一次性的）
 
 这块板子的内核（4.14.87）不带这块网卡的驱动。网卡是 Realtek `0bda:c832`（RTL8852CU）。用的是 lwfinger 维护的 [`rtw8852cu`](https://github.com/lwfinger/rtw8852cu)（2024-04-28 的版本 `d256c2ae`），在这块板上要改两处才能编过，改动存在 `usb-wifi-driver.patch`：
